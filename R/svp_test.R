@@ -1,0 +1,1005 @@
+# =========================================================================== #
+# Hypothesis testing functions for SV(p) models
+# =========================================================================== #
+
+# Internal validation for common test arguments
+.validate_test_common <- function(y, J, N, burnin, del) {
+  if (length(y) < 1L) stop("'y' must be a non-empty numeric vector.")
+  if (any(!is.finite(y))) stop("'y' must not contain NA, NaN, or Inf values.")
+  if (!is.numeric(J) || length(J) != 1L || J < 1L)
+    stop("'J' must be a positive integer (>= 1).")
+  if (!is.numeric(N) || length(N) != 1L || N < 1L)
+    stop("'N' must be a positive integer (>= 1).")
+  if (!is.numeric(burnin) || length(burnin) != 1L || burnin < 0)
+    stop("'burnin' must be a non-negative integer.")
+  if (!is.numeric(del) || length(del) != 1L || del <= 0)
+    stop("'del' must be a positive number.")
+}
+
+
+# =========================================================================== #
+# AR Order Tests
+# =========================================================================== #
+
+#' LMC Test for AR Order in SV(p) Models
+#'
+#' Performs a Local Monte Carlo (LMC) test of the null hypothesis
+#' \eqn{H_0: \phi_{p_0+1} = \cdots = \phi_p = 0} (i.e., that an SV(\eqn{p_0})
+#' model is sufficient against an SV(\eqn{p}) alternative).
+#'
+#' @param y Numeric vector. Observed returns.
+#' @param p_null Integer. Order under the null hypothesis.
+#' @param p_alt Integer. Order under the alternative (\code{p_alt > p_null}).
+#' @param J Integer. Winsorizing parameter. Default 10.
+#' @param N Integer. Number of Monte Carlo replications. Default 99.
+#' @param burnin Integer. Burn-in for simulation. Default 500.
+#' @param del Numeric. Small constant for log transformation. Default \code{1e-10}.
+#' @param wDecay Logical. Use decaying weights. Default \code{FALSE}.
+#' @param Bartlett Logical. If \code{TRUE}, use Bartlett kernel HAC weighting
+#'   matrix for a GMM-LRT-type test statistic. If \code{FALSE} (default), use
+#'   the sum of squared extra AR coefficients.
+#' @param Amat Weighting matrix specification. \code{NULL} (default) for identity
+#'   weighting, or \code{"Weighted"} for data-driven HAC. Takes precedence over
+#'   \code{Bartlett}. User-supplied matrices are not supported for AR order tests.
+#' @param sigvMethod Character. Method for \eqn{\sigma_v} estimation:
+#'   \code{"factored"} (default), \code{"hybrid"}, or \code{"direct"}.
+#'
+#' @return An object of class \code{"svp_test"}, a list containing:
+#' \describe{
+#'   \item{s0}{Test statistic from observed data.}
+#'   \item{sN}{Simulated null distribution (vector of length N).}
+#'   \item{pval}{Monte Carlo p-value.}
+#'   \item{test_type}{Character string identifying the test.}
+#'   \item{null_param}{Name of the parameter(s) tested.}
+#'   \item{null_value}{Value(s) under the null hypothesis.}
+#'   \item{call}{The matched call.}
+#' }
+#'
+#' @details
+#' When \code{Bartlett = FALSE} (default), the test statistic is
+#' \eqn{T \sum_{j=p_0+1}^{p} \hat\phi_j^2}, i.e., the sum of squared extra
+#' AR coefficients scaled by sample size.
+#'
+#' When \code{Bartlett = TRUE}, the test statistic is based on the GMM-LRT
+#' approach with a Bartlett kernel HAC weighting matrix:
+#' \eqn{S = T \times (M_{H_0} - M_{H_1})}, where \eqn{M} denotes the
+#' GMM criterion evaluated at the null and alternative estimates. Simulations
+#' yielding negative test statistics are discarded and re-drawn.
+#'
+#' @examples
+#' \donttest{
+#' y <- sim_svp(1000, phi = 0.95, sigy = 1, sigv = 0.2)$y
+#' test <- lmc_ar(y, p_null = 1, p_alt = 2, J = 10, N = 49)
+#' print(test)
+#' }
+#'
+#' @export
+lmc_ar <- function(y, p_null, p_alt, J = 10, N = 99, burnin = 500,
+                   del = 1e-10, wDecay = FALSE, Bartlett = FALSE,
+                   Amat = NULL, sigvMethod = "factored") {
+  cl <- match.call()
+  y_vec <- as.numeric(y)
+  .validate_test_common(y_vec, J, N, burnin, del)
+  Tsize <- length(y_vec)
+  if (p_null >= p_alt) stop("p_alt must be greater than p_null.")
+  if (p_null < 1) stop("p_null must be >= 1.")
+  sigvMethod <- match.arg(sigvMethod, c("hybrid", "direct", "factored"))
+  wt <- .resolve_weighting(Amat, Bartlett)
+  if (is.matrix(wt$Amat))
+    stop("User-supplied weighting matrices are not supported for AR order tests. Use Amat = 'Weighted' for HAC.")
+  # Estimate models
+  mdl_alt <- svp(y_vec, p = p_alt, J = J, leverage = FALSE, del = del, wDecay = wDecay, sigvMethod = sigvMethod)
+  mdl_null_est <- svp(y_vec, p = p_null, J = J, leverage = FALSE, del = del, wDecay = wDecay, sigvMethod = sigvMethod)
+  # Compute test statistic
+  if (wt$use_hac) {
+    M_null <- LRT_moment_ar_Amat(y_vec, mdl_null_est, del = del, Bartlett = TRUE)
+    M_alt  <- LRT_moment_ar_Amat(y_vec, mdl_alt, del = del, Bartlett = TRUE)
+    s0 <- Tsize * (M_null - M_alt)
+  } else {
+    phi_extra <- mdl_alt$phi[(p_null + 1):p_alt]
+    s0 <- Tsize * sum(phi_extra^2)
+  }
+  # Simulate null distribution
+  betasim_null <- c(mdl_null_est$phi, mdl_null_est$sigy, mdl_null_est$sigv)
+  sN <- .simnull_ar(betasim_null, p_null, p_alt, J, Tsize, N, burnin,
+                    del, wDecay, wt$use_hac, sigvMethod = sigvMethod)
+  pval <- (N + 1 - sum(s0 >= sN)) / (N + 1)
+  test_label <- if (wt$use_hac) {
+    sprintf("LMC AR Order Bartlett (p0=%d vs p=%d)", p_null, p_alt)
+  } else {
+    sprintf("LMC AR Order (p0=%d vs p=%d)", p_null, p_alt)
+  }
+  out <- list(s0 = s0, sN = as.numeric(sN), pval = pval,
+              test_type = test_label,
+              null_param = paste0("phi_", (p_null + 1):p_alt),
+              null_value = rep(0, p_alt - p_null),
+              call = cl)
+  class(out) <- "svp_test"
+  return(out)
+}
+
+
+#' MMC Test for AR Order in SV(p) Models
+#'
+#' Performs a Maximized Monte Carlo (MMC) test of
+#' \eqn{H_0: \phi_{p_0+1} = \cdots = \phi_p = 0}
+#' by maximizing the MC p-value over nuisance parameters
+#' (\eqn{\phi_1, \ldots, \phi_{p_0}, \sigma_y, \sigma_v}).
+#'
+#' @inheritParams lmc_ar
+#' @param eps Numeric vector. Half-width of search region around estimated
+#'   nuisance parameters. Default \code{rep(0.3, p_null+2)}.
+#' @param threshold Numeric. Target p-value. Default 1.
+#' @param method Character. Optimization method: \code{"pso"} or \code{"GenSA"}.
+#'   Default \code{"pso"}.
+#' @param maxit Integer. Maximum iterations/evaluations. Default depends on method.
+#'
+#' @return A list with optimization output including \code{value} (maximized p-value)
+#'   and \code{par} (nuisance parameters at the maximum).
+#'
+#' @examples
+#' \donttest{
+#' y <- sim_svp(1000, phi = 0.95, sigy = 1, sigv = 0.2)$y
+#' mmc <- mmc_ar(y, p_null = 1, p_alt = 2, J = 10, N = 19,
+#'               method = "pso", maxit = 10)
+#' mmc$value
+#' }
+#'
+#' @export
+mmc_ar <- function(y, p_null, p_alt, J = 10, N = 99, burnin = 500,
+                   eps = NULL, threshold = 1, method = "pso", maxit = NULL,
+                   del = 1e-10, wDecay = FALSE, Bartlett = FALSE,
+                   Amat = NULL, sigvMethod = "factored") {
+  cl <- match.call()
+  y_vec <- as.numeric(y)
+  .validate_test_common(y_vec, J, N, burnin, del)
+  Tsize <- length(y_vec)
+  if (p_null >= p_alt) stop("p_alt must be greater than p_null.")
+  if (p_null < 1) stop("p_null must be >= 1.")
+  sigvMethod <- match.arg(sigvMethod, c("hybrid", "direct", "factored"))
+  wt <- .resolve_weighting(Amat, Bartlett)
+  if (is.matrix(wt$Amat))
+    stop("User-supplied weighting matrices are not supported for AR order tests. Use Amat = 'Weighted' for HAC.")
+  # Estimate under alternative for test statistic
+  mdl_alt <- svp(y_vec, p = p_alt, J = J, leverage = FALSE, del = del, wDecay = wDecay, sigvMethod = sigvMethod)
+  mdl_null_est <- svp(y_vec, p = p_null, J = J, leverage = FALSE, del = del, wDecay = wDecay, sigvMethod = sigvMethod)
+  theta_0 <- c(mdl_null_est$phi, mdl_null_est$sigy, mdl_null_est$sigv)
+  n_nuisance <- p_null + 2
+  if (is.null(eps)) eps <- rep(0.3, n_nuisance)
+  if (length(eps) != n_nuisance)
+    stop("eps must have length ", n_nuisance,
+         " (p_null+2: one entry per nuisance parameter phi_1,...,phi_p_null, sigma_y, sigma_v).")
+  # Bounds for nuisance parameters
+  lower <- c(pmax(theta_0[1:p_null] - eps[1:p_null], rep(-0.999, p_null)),
+             max(theta_0[p_null + 1] - eps[p_null + 1], 0.01),
+             max(theta_0[p_null + 2] - eps[p_null + 2], 0.01))
+  upper <- c(pmin(theta_0[1:p_null] + eps[1:p_null], rep(0.999, p_null)),
+             theta_0[p_null + 1] + eps[p_null + 1],
+             theta_0[p_null + 2] + eps[p_null + 2])
+  # Test statistic
+  if (wt$use_hac) {
+    M_null <- LRT_moment_ar_Amat(y_vec, mdl_null_est, del = del, Bartlett = TRUE)
+    M_alt  <- LRT_moment_ar_Amat(y_vec, mdl_alt, del = del, Bartlett = TRUE)
+    s0 <- Tsize * (M_null - M_alt)
+  } else {
+    phi_extra <- mdl_alt$phi[(p_null + 1):p_alt]
+    s0 <- Tsize * sum(phi_extra^2)
+  }
+  # Pre-draw innovations for fixed-error MMC (Dufour 2006)
+  n_total <- burnin + Tsize
+  N_draw <- ceiling(N * 1.5) + 10L
+  innov_ar <- list(
+    eta = matrix(rnorm(n_total * N_draw), nrow = n_total, ncol = N_draw),
+    eps = matrix(rnorm(n_total * N_draw), nrow = n_total, ncol = N_draw)
+  )
+  out <- .run_mmc_optimizer(method, theta_0, .mmc_pval_ar, lower, upper,
+                            threshold, maxit,
+                            y = y_vec, p_null = p_null, p_alt = p_alt,
+                            j = J, N = N, s0 = s0, ini = burnin,
+                            del = del, wDecay = wDecay, Bartlett = wt$use_hac,
+                            sigvMethod = sigvMethod,
+                            innovations = innov_ar)
+  out$value <- -out$value
+  out$s0 <- s0
+  out$call <- cl
+  return(out)
+}
+
+
+# =========================================================================== #
+# Leverage Tests
+# =========================================================================== #
+
+#' LMC Test for Leverage in SV(p) Models
+#'
+#' Performs a Local Monte Carlo (LMC) test of the null hypothesis
+#' \eqn{H_0: \rho = \rho_0} (typically \eqn{\rho_0 = 0}, i.e., no leverage)
+#' using a GMM likelihood-ratio type statistic.
+#'
+#' @param y Numeric vector. Observed returns.
+#' @param p Integer. Order of the volatility process. Default 1.
+#' @param J Integer. Winsorizing parameter. Default 10.
+#' @param N Integer. Number of Monte Carlo replications. Default 99.
+#' @param rho_null Numeric. Value of \eqn{\rho} under the null. Default 0.
+#' @param burnin Integer. Burn-in for simulation. Default 500.
+#' @param rho_type Character. Correlation type. Default \code{"pearson"}.
+#' @param del Numeric. Small constant for log transformation. Default \code{1e-10}.
+#' @param trunc_lev Logical. Truncate leverage correlation estimate to
+#'   \code{[-0.999, 0.999]}. Default \code{TRUE}.
+#' @param wDecay Logical. Use decaying weights. Default \code{FALSE}.
+#' @param Bartlett Logical. If \code{TRUE}, use Bartlett kernel HAC weighting
+#'   matrix. If \code{FALSE}, use identity matrix. Default \code{FALSE}.
+#' @param Amat Weighting matrix specification. \code{NULL} (default) for identity
+#'   weighting, \code{"Weighted"} for data-driven HAC, or a numeric matrix of
+#'   dimension \code{(p+3)x(p+3)} (Gaussian) or \code{(p+4)x(p+4)} (heavy-tail).
+#'   Takes precedence over \code{Bartlett}.
+#' @param errorType Character. Error distribution: \code{"Gaussian"} (default),
+#'   \code{"Student-t"}, or \code{"GED"}.
+#' @param logNu Logical. Use log-space for nu estimation (Student-t only).
+#'   Default \code{FALSE}.
+#' @param sigvMethod Method for sigma_v estimation: \code{"factored"} (default),
+#'   \code{"direct"}, or \code{"hybrid"}.
+#' @param winsorize_eps Number of extreme autocovariance lags to winsorize
+#'   (0 = none). Default 0.
+#'
+#' @return An object of class \code{"svp_test"}, a list containing:
+#' \describe{
+#'   \item{s0}{Test statistic from observed data.}
+#'   \item{sN}{Simulated null distribution (vector of length N).}
+#'   \item{pval}{Monte Carlo p-value.}
+#'   \item{test_type}{Character string identifying the test.}
+#'   \item{null_param}{Name of the parameter tested.}
+#'   \item{null_value}{Value under the null hypothesis.}
+#'   \item{call}{The matched call.}
+#' }
+#'
+#' @examples
+#' \donttest{
+#' y <- sim_svp(1000, phi = 0.95, sigy = 1, sigv = 0.2, leverage = TRUE, rho = -0.3)$y
+#' test <- lmc_lev(y, p = 1, J = 10, N = 99)
+#' print(test)
+#' }
+#'
+#' @export
+lmc_lev <- function(y, p = 1, J = 10, N = 99, rho_null = 0,
+                    burnin = 500, rho_type = "pearson", del = 1e-10,
+                    trunc_lev = TRUE, wDecay = FALSE,
+                    Bartlett = FALSE, Amat = NULL,
+                    errorType = "Gaussian",
+                    logNu = FALSE, sigvMethod = "factored",
+                    winsorize_eps = 0) {
+  cl <- match.call()
+  y_vec <- as.numeric(y)
+  .validate_test_common(y_vec, J, N, burnin, del)
+  if (!is.numeric(p) || length(p) != 1L || p < 1L)
+    stop("'p' must be a positive integer (>= 1).")
+  y_mat <- as.matrix(y_vec)
+  Tsize <- length(y_vec)
+  errorType <- match.arg(errorType, c("Gaussian", "Student-t", "GED"))
+  sigvMethod <- match.arg(sigvMethod, c("hybrid", "direct", "factored"))
+  wt <- .resolve_weighting(Amat, Bartlett)
+  # Estimate model under alternative
+  mdl_alt <- svp(y_vec, p, J, leverage = TRUE, errorType = errorType,
+                 rho_type = rho_type, del = del, trunc_lev = trunc_lev,
+                 wDecay = wDecay, logNu = logNu, sigvMethod = sigvMethod,
+                 winsorize_eps = winsorize_eps)
+  mdl_null <- mdl_alt
+  mdl_null$rho <- rho_null
+  if (errorType == "Gaussian") {
+    # --- Gaussian leverage test (p+3 moments) ---
+    n_mom <- p + 3
+    if (wt$use_hac) {
+      s0_tmp <- Tsize * (LRT_moment_lev_svp_Amat(y_mat, mdl_null, rho_type, del, TRUE) -
+                           LRT_moment_lev_svp_Amat(y_mat, mdl_alt, rho_type, del, TRUE))
+    } else {
+      Amat_use <- if (is.matrix(wt$Amat)) wt$Amat else diag(n_mom)
+      s0_tmp <- Tsize * (LRT_moment_lev_svp(y_mat, mdl_null, Amat_use, rho_type, del) -
+                           LRT_moment_lev_svp(y_mat, mdl_alt, Amat_use, rho_type, del))
+    }
+    if (is.na(s0_tmp)) stop("Test statistic is NA.")
+    if (s0_tmp < 0) warning("Test statistic is negative (", round(s0_tmp, 4), "); capped at 1e-10.")
+    s0 <- max(s0_tmp, 1e-10)
+    betasim_null <- c(mdl_alt$phi, mdl_alt$sigy, mdl_alt$sigv, rho_null)
+    if (wt$use_hac) {
+      sN <- .simnull_Amat(betasim_null, rho_null, p, J, Tsize, N, burnin,
+                          rho_type, del, TRUE, wDecay = wDecay,
+                          trunc_lev = trunc_lev,
+                          sigvMethod = sigvMethod)
+    } else {
+      Amat_use <- if (is.matrix(wt$Amat)) wt$Amat else diag(n_mom)
+      sN <- .simnull(betasim_null, rho_null, p, J, Tsize, N, burnin,
+                     Amat_use, rho_type, del, wDecay = wDecay,
+                     trunc_lev = trunc_lev,
+                     sigvMethod = sigvMethod)
+    }
+  } else if (errorType == "Student-t") {
+    # --- Student-t leverage test (p+4 moments) ---
+    n_mom <- p + 4
+    if (wt$use_hac && !is.null(mdl_alt$v) && mdl_alt$v <= 4) {
+      warning("HAC weighting may be unreliable for Student-t with nu <= 4. ",
+              "LMC/MMC p-values remain valid regardless.")
+    }
+    if (wt$use_hac) {
+      s0_tmp <- Tsize * (LRT_moment_lev_t_Amat(y_mat, mdl_null, rho_type, del, TRUE) -
+                           LRT_moment_lev_t_Amat(y_mat, mdl_alt, rho_type, del, TRUE))
+    } else {
+      Amat_use <- if (is.matrix(wt$Amat)) wt$Amat else diag(n_mom)
+      s0_tmp <- Tsize * (LRT_moment_lev_t(y_mat, mdl_null, Amat_use, rho_type, del) -
+                           LRT_moment_lev_t(y_mat, mdl_alt, Amat_use, rho_type, del))
+    }
+    if (is.na(s0_tmp)) stop("Test statistic is NA.")
+    if (s0_tmp < 0) warning("Test statistic is negative (", round(s0_tmp, 4), "); capped at 1e-10.")
+    s0 <- max(s0_tmp, 1e-10)
+    betasim_null <- c(mdl_alt$phi, mdl_alt$sigy, mdl_alt$sigv,
+                      mdl_alt$v, rho_null)
+    if (wt$use_hac) {
+      sN <- .simnull_lev_t_Amat(betasim_null, rho_null, p, J, Tsize, N, burnin,
+                                 rho_type, del, TRUE, wDecay = wDecay,
+                                 trunc_lev = trunc_lev, logNu = logNu,
+                                 sigvMethod = sigvMethod,
+                                 winsorize_eps = winsorize_eps)
+    } else {
+      Amat_use <- if (is.matrix(wt$Amat)) wt$Amat else diag(n_mom)
+      sN <- .simnull_lev_t(betasim_null, rho_null, p, J, Tsize, N, burnin,
+                            Amat_use, rho_type, del, wDecay = wDecay,
+                            trunc_lev = trunc_lev, logNu = logNu,
+                            sigvMethod = sigvMethod,
+                            winsorize_eps = winsorize_eps)
+    }
+  } else if (errorType == "GED") {
+    # --- GED leverage test (p+4 moments) ---
+    n_mom <- p + 4
+    if (wt$use_hac) {
+      s0_tmp <- Tsize * (LRT_moment_lev_ged_Amat(y_mat, mdl_null, rho_type, del, TRUE) -
+                           LRT_moment_lev_ged_Amat(y_mat, mdl_alt, rho_type, del, TRUE))
+    } else {
+      Amat_use <- if (is.matrix(wt$Amat)) wt$Amat else diag(n_mom)
+      s0_tmp <- Tsize * (LRT_moment_lev_ged(y_mat, mdl_null, Amat_use, rho_type, del) -
+                           LRT_moment_lev_ged(y_mat, mdl_alt, Amat_use, rho_type, del))
+    }
+    if (is.na(s0_tmp)) stop("Test statistic is NA.")
+    if (s0_tmp < 0) warning("Test statistic is negative (", round(s0_tmp, 4), "); capped at 1e-10.")
+    s0 <- max(s0_tmp, 1e-10)
+    betasim_null <- c(mdl_alt$phi, mdl_alt$sigy, mdl_alt$sigv,
+                      mdl_alt$v, rho_null)
+    if (wt$use_hac) {
+      sN <- .simnull_lev_ged_Amat(betasim_null, rho_null, p, J, Tsize, N, burnin,
+                                   rho_type, del, TRUE, wDecay = wDecay,
+                                   trunc_lev = trunc_lev,
+                                   sigvMethod = sigvMethod,
+                                   winsorize_eps = winsorize_eps)
+    } else {
+      Amat_use <- if (is.matrix(wt$Amat)) wt$Amat else diag(n_mom)
+      sN <- .simnull_lev_ged(betasim_null, rho_null, p, J, Tsize, N, burnin,
+                              Amat_use, rho_type, del, wDecay = wDecay,
+                              trunc_lev = trunc_lev,
+                              sigvMethod = sigvMethod,
+                              winsorize_eps = winsorize_eps)
+    }
+  }
+  # Compute p-value
+  pval <- (N + 1 - sum(s0 >= sN)) / (N + 1)
+  test_label <- paste0("LMC Leverage (", errorType, ")")
+  out <- list(s0 = s0, sN = as.numeric(sN), pval = pval,
+              test_type = test_label,
+              null_param = "rho", null_value = rho_null,
+              call = cl)
+  class(out) <- "svp_test"
+  return(out)
+}
+
+
+#' MMC Test for Leverage in SV(p) Models
+#'
+#' Performs a Maximized Monte Carlo (MMC) test of the null hypothesis
+#' \eqn{H_0: \rho = \rho_0} by maximizing the MC p-value over nuisance
+#' parameters (phi, sigma_y, sigma_v).
+#'
+#' @inheritParams lmc_lev
+#' @param eps Numeric vector. Half-width of the search region around the
+#'   estimated nuisance parameters. For Gaussian: length \code{p+2}
+#'   (phi, sigma_y, sigma_v). For Student-t/GED: length \code{p+2}
+#'   (phi, sigma_y, sigma_v; nu bounds set proportionally at +/-30%) or
+#'   length \code{p+3} (phi, sigma_y, sigma_v, nu). Default \code{NULL}
+#'   which uses \code{rep(0.3, p+2)} with proportional nu bounds.
+#' @param threshold Numeric. Target p-value (optimization stops if reached).
+#'   Default 1.
+#' @param method Character. Optimization method: \code{"pso"} (particle swarm),
+#'   \code{"GenSA"} (generalized simulated annealing).
+#'   Default \code{"pso"}.
+#' @param maxit Integer or list. Maximum iterations/evaluations for the
+#'   optimizer. Default depends on method.
+#'
+#' @return A list with the optimization output including:
+#' \describe{
+#'   \item{value}{Maximized p-value.}
+#'   \item{par}{Nuisance parameter values at the maximum.}
+#' }
+#' Additional fields depend on the optimization method used.
+#'
+#' @examples
+#' \donttest{
+#' y <- sim_svp(1000, phi = 0.95, sigy = 1, sigv = 0.2, leverage = TRUE, rho = -0.3)$y
+#' mmc <- mmc_lev(y, p = 1, J = 10, N = 19, method = "pso", maxit = 10)
+#' mmc$value
+#' }
+#'
+#' @export
+mmc_lev <- function(y, p = 1, J = 10, N = 99, rho_null = 0,
+                    burnin = 500, eps = NULL, threshold = 1,
+                    method = "pso", maxit = NULL,
+                    rho_type = "pearson", del = 1e-10,
+                    trunc_lev = TRUE, wDecay = FALSE,
+                    Bartlett = FALSE, Amat = NULL,
+                    errorType = "Gaussian",
+                    logNu = FALSE, sigvMethod = "factored",
+                    winsorize_eps = 0) {
+  cl <- match.call()
+  y_vec <- as.numeric(y)
+  .validate_test_common(y_vec, J, N, burnin, del)
+  if (!is.numeric(p) || length(p) != 1L || p < 1L)
+    stop("'p' must be a positive integer (>= 1).")
+  y_mat <- as.matrix(y_vec)
+  Tsize <- length(y_vec)
+  errorType <- match.arg(errorType, c("Gaussian", "Student-t", "GED"))
+  sigvMethod <- match.arg(sigvMethod, c("hybrid", "direct", "factored"))
+  wt <- .resolve_weighting(Amat, Bartlett)
+  # Estimate model under alternative
+  mdl_alt <- svp(y_vec, p, J, leverage = TRUE, errorType = errorType,
+                 rho_type = rho_type, del = del, trunc_lev = trunc_lev,
+                 wDecay = wDecay, logNu = logNu, sigvMethod = sigvMethod,
+                 winsorize_eps = winsorize_eps)
+  # Determine nuisance parameters and bounds
+  if (errorType == "Gaussian") {
+    theta_0 <- c(mdl_alt$phi, mdl_alt$sigy, mdl_alt$sigv)
+    n_nuisance <- p + 2
+    n_mom <- p + 3
+    if (is.null(eps)) eps <- rep(0.3, n_nuisance)
+    if (length(eps) != n_nuisance)
+      stop("eps must have length ", n_nuisance,
+           " (p+2: one entry per nuisance parameter phi_1,...,phi_p, sigma_y, sigma_v).")
+    lower <- c(pmax(theta_0[1:p] - eps[1:p], rep(-0.999, p)),
+               max(theta_0[p + 1] - eps[p + 1], 0.01),
+               max(theta_0[p + 2] - eps[p + 2], 0.01))
+    upper <- c(pmin(theta_0[1:p] + eps[1:p], rep(0.999, p)),
+               theta_0[p + 1] + eps[p + 1],
+               theta_0[p + 2] + eps[p + 2])
+  } else {
+    # Heavy-tail: nuisance includes nu
+    theta_0 <- c(mdl_alt$phi, mdl_alt$sigy, mdl_alt$sigv, mdl_alt$v)
+    n_nuisance <- p + 3
+    n_mom <- p + 4
+    nu_hat <- mdl_alt$v
+    if (is.null(eps)) {
+      eps <- rep(0.3, p + 2)  # default eps for phi, sigy, sigv only; nu gets proportional bounds
+    }
+    if (length(eps) == n_nuisance) {
+      # User provided eps for all nuisance params including nu
+      eps_nu <- eps[n_nuisance]
+      eps <- eps[1:(p + 2)]
+      if (errorType == "Student-t") {
+        nu_lo <- max(2.01, nu_hat - eps_nu)
+        nu_hi <- min(500, nu_hat + eps_nu)
+      } else {
+        nu_lo <- max(0.1, nu_hat - eps_nu)
+        nu_hi <- min(20, nu_hat + eps_nu)
+      }
+    } else if (length(eps) == p + 2) {
+      # eps for phi, sigy, sigv only; nu bounds set proportionally
+      if (errorType == "Student-t") {
+        nu_lo <- max(2.01, nu_hat * 0.7)
+        nu_hi <- min(500, nu_hat * 1.3)
+      } else {
+        nu_lo <- max(0.1, nu_hat * 0.7)
+        nu_hi <- min(20, nu_hat * 1.3)
+      }
+    } else {
+      stop("eps must have length ", p + 2, " (phi, sigy, sigv) or ", n_nuisance,
+           " (phi, sigy, sigv, nu) for heavy-tail leverage tests.")
+    }
+    lower <- c(pmax(theta_0[1:p] - eps[1:p], rep(-0.999, p)),
+               max(theta_0[p + 1] - eps[p + 1], 0.01),
+               max(theta_0[p + 2] - eps[p + 2], 0.01),
+               nu_lo)
+    upper <- c(pmin(theta_0[1:p] + eps[1:p], rep(0.999, p)),
+               theta_0[p + 1] + eps[p + 1],
+               theta_0[p + 2] + eps[p + 2],
+               nu_hi)
+  }
+  # Compute test statistic from observed data
+  mdl_null <- mdl_alt
+  mdl_null$rho <- rho_null
+  if (errorType == "Gaussian") {
+    if (wt$use_hac) {
+      s0_tmp <- Tsize * (LRT_moment_lev_svp_Amat(y_mat, mdl_null, rho_type, del, TRUE) -
+                           LRT_moment_lev_svp_Amat(y_mat, mdl_alt, rho_type, del, TRUE))
+    } else {
+      Amat_use <- if (is.matrix(wt$Amat)) wt$Amat else diag(n_mom)
+      s0_tmp <- Tsize * (LRT_moment_lev_svp(y_mat, mdl_null, Amat_use, rho_type, del) -
+                           LRT_moment_lev_svp(y_mat, mdl_alt, Amat_use, rho_type, del))
+    }
+    pval_fn <- if (wt$use_hac) .mmc_pval_lev_Amat else .mmc_pval_lev
+  } else if (errorType == "Student-t") {
+    if (wt$use_hac && !is.null(mdl_alt$v) && mdl_alt$v <= 4) {
+      warning("HAC weighting may be unreliable for Student-t with nu <= 4.")
+    }
+    if (wt$use_hac) {
+      s0_tmp <- Tsize * (LRT_moment_lev_t_Amat(y_mat, mdl_null, rho_type, del, TRUE) -
+                           LRT_moment_lev_t_Amat(y_mat, mdl_alt, rho_type, del, TRUE))
+    } else {
+      Amat_use <- if (is.matrix(wt$Amat)) wt$Amat else diag(n_mom)
+      s0_tmp <- Tsize * (LRT_moment_lev_t(y_mat, mdl_null, Amat_use, rho_type, del) -
+                           LRT_moment_lev_t(y_mat, mdl_alt, Amat_use, rho_type, del))
+    }
+    pval_fn <- .mmc_pval_lev_t
+  } else if (errorType == "GED") {
+    if (wt$use_hac) {
+      s0_tmp <- Tsize * (LRT_moment_lev_ged_Amat(y_mat, mdl_null, rho_type, del, TRUE) -
+                           LRT_moment_lev_ged_Amat(y_mat, mdl_alt, rho_type, del, TRUE))
+    } else {
+      Amat_use <- if (is.matrix(wt$Amat)) wt$Amat else diag(n_mom)
+      s0_tmp <- Tsize * (LRT_moment_lev_ged(y_mat, mdl_null, Amat_use, rho_type, del) -
+                           LRT_moment_lev_ged(y_mat, mdl_alt, Amat_use, rho_type, del))
+    }
+    pval_fn <- .mmc_pval_lev_ged
+  }
+  if (is.na(s0_tmp)) stop("Test statistic is NA.")
+  if (s0_tmp < 0) warning("Test statistic is negative (", round(s0_tmp, 4), "); capped at 1e-10.")
+  s0_tmp <- max(s0_tmp, 1e-10)
+  # Pre-draw innovations for fixed-error MMC (Dufour 2006)
+  n_total <- burnin + Tsize
+  N_draw <- ceiling(N * 1.5) + 10L
+  if (errorType == "Student-t") {
+    # Student-t leverage: PIT for chi2 (nu varies in nuisance)
+    innov_lev <- list(
+      zeta   = matrix(rnorm(n_total * N_draw), nrow = n_total, ncol = N_draw),
+      aux    = matrix(rnorm(n_total * N_draw), nrow = n_total, ncol = N_draw),
+      U_chi2 = matrix(runif(n_total * N_draw), nrow = n_total, ncol = N_draw)
+    )
+  } else {
+    # Gaussian or GED leverage: just Gaussian primitives
+    innov_lev <- list(
+      zeta = matrix(rnorm(n_total * N_draw), nrow = n_total, ncol = N_draw),
+      aux  = matrix(rnorm(n_total * N_draw), nrow = n_total, ncol = N_draw)
+    )
+  }
+  # Optimize — pass Bartlett and Amat appropriately per error type
+  opt_args <- list(method = method, theta_0 = theta_0, fn = pval_fn,
+                   lower = lower, upper = upper,
+                   threshold = threshold, maxit = maxit,
+                   y = y_mat, j = J, N = N, mdl_alt = mdl_alt,
+                   rho_null = rho_null, ini = burnin,
+                   rho_type = rho_type, del = del,
+                   wDecay = wDecay, trunc_lev = trunc_lev,
+                   Bartlett = wt$use_hac,
+                   innovations = innov_lev)
+  opt_args$Amat <- if (is.matrix(wt$Amat)) wt$Amat else diag(n_mom)
+  if (errorType == "Student-t") {
+    opt_args$logNu <- logNu
+  }
+  opt_args$sigvMethod <- sigvMethod
+  if (errorType != "Gaussian") {
+    opt_args$winsorize_eps <- winsorize_eps
+  }
+  out <- do.call(.run_mmc_optimizer, opt_args)
+  out$value <- -out$value
+  out$s0 <- s0_tmp
+  out$call <- cl
+  return(out)
+}
+
+
+# =========================================================================== #
+# Heavy-Tail Tests (Student-t and GED)
+# =========================================================================== #
+
+#' LMC Test for Student-t Tail Parameter
+#'
+#' Performs a Local Monte Carlo (LMC) test of the null hypothesis
+#' \eqn{H_0: \nu = \nu_0} for the degrees of freedom parameter in an
+#' SV(p) model with Student-t errors. Testing \eqn{\nu_0 = \infty}
+#' (or a large value) corresponds to testing for normality.
+#'
+#' @param y Numeric vector. Observed returns.
+#' @param p Integer. AR order of the volatility process. Default 1.
+#' @param J Integer. Winsorizing parameter. Default 10.
+#' @param N Integer. Number of Monte Carlo replications. Default 99.
+#' @param nu_null Numeric. Value of \eqn{\nu} under the null hypothesis.
+#' @param burnin Integer. Burn-in for simulation. Default 500.
+#' @param del Numeric. Small constant for log transformation. Default \code{1e-10}.
+#' @param wDecay Logical. Use decaying weights. Default \code{FALSE}.
+#' @param Bartlett Logical. Use Bartlett kernel HAC for weighting matrix.
+#'   Default \code{FALSE}.
+#' @param Amat Weighting matrix specification. \code{NULL} (default) for identity
+#'   weighting, \code{"Weighted"} for data-driven HAC, or a \code{(p+3)x(p+3)}
+#'   matrix. Takes precedence over \code{Bartlett}.
+#' @param logNu Logical. Use log-space for nu estimation. Default \code{TRUE}.
+#' @param direction Character. Test direction: \code{"two-sided"} (default),
+#'   \code{"less"} (H1: nu < nu_null), or \code{"greater"} (H1: nu > nu_null).
+#'   Uses signed root of the LR statistic for one-sided tests.
+#' @param sigvMethod Character. Method for \eqn{\sigma_v} estimation:
+#'   \code{"factored"} (default), \code{"hybrid"}, or \code{"direct"}.
+#' @param winsorize_eps Numeric. Winsorization threshold for moment conditions.
+#'   Default 0 (no winsorization).
+#'
+#' @return An object of class \code{"svp_test"}.
+#'
+#' @examples
+#' \donttest{
+#' y <- sim_svp(1000, phi = 0.95, sigy = 1, sigv = 0.2, errorType = "Student-t", nu = 5)$y
+#' test <- lmc_t(y, p = 1, J = 10, N = 49, nu_null = 5)
+#' print(test)
+#' }
+#'
+#' @export
+lmc_t <- function(y, p = 1, J = 10, N = 99, nu_null, burnin = 500,
+                  del = 1e-10, wDecay = FALSE, Bartlett = FALSE,
+                  Amat = NULL, logNu = TRUE,
+                  direction = c("two-sided", "less", "greater"),
+                  sigvMethod = "factored", winsorize_eps = 0) {
+  cl <- match.call()
+  direction <- match.arg(direction)
+  y_vec <- as.numeric(y)
+  .validate_test_common(y_vec, J, N, burnin, del)
+  if (!is.numeric(p) || length(p) != 1L || p < 1L)
+    stop("'p' must be a positive integer (>= 1).")
+  if (!is.numeric(nu_null) || length(nu_null) != 1L || nu_null <= 2)
+    stop("'nu_null' must be > 2 for Student-t distribution.")
+  sigvMethod <- match.arg(sigvMethod, c("hybrid", "direct", "factored"))
+  y_mat <- as.matrix(y_vec)
+  Tsize <- length(y_vec)
+  # Resolve weighting: Amat takes precedence over Bartlett
+  wt <- .resolve_weighting(Amat, Bartlett)
+  if (wt$use_hac) {
+    wa <- .parse_Amat("Weighted", p)
+    Bartlett <- TRUE
+  } else if (is.matrix(wt$Amat)) {
+    wa <- list(Amat = wt$Amat, WAmat = FALSE)
+    Bartlett <- FALSE
+  } else {
+    wa <- .parse_Amat(NULL, p)
+    Bartlett <- FALSE
+  }
+  Amat_mat <- wa$Amat
+  WAmat <- wa$WAmat
+  # Estimate model under alternative
+  mdl_alt <- svp(y_vec, p = p, J = J, errorType = "Student-t", del = del,
+                 logNu = logNu, wDecay = wDecay, sigvMethod = sigvMethod,
+                 winsorize_eps = winsorize_eps)
+  mdl_null <- mdl_alt
+  mdl_null$v <- nu_null
+  # Compute test statistic
+  s0_tmp <- Tsize * (LRT_moment_t(y_mat, mdl_null, Amat_mat, WAmat, del, Bartlett) -
+                       LRT_moment_t(y_mat, mdl_alt, Amat_mat, WAmat, del, Bartlett))
+  if (is.na(s0_tmp)) stop("Test statistic is NA.")
+  if (s0_tmp < 0) warning("Test statistic is negative (", round(s0_tmp, 4), "); capped at 1e-10.")
+  s0 <- max(s0_tmp, 1e-10)
+  # Simulate null distribution
+  betasim_null <- c(mdl_alt$phi, mdl_alt$sigy, mdl_alt$sigv, nu_null)
+
+  if (direction == "two-sided") {
+    sN <- .simnull_t(betasim_null, nu_null, J, Tsize, N, burnin,
+                     Amat_mat, del, WAmat, Bartlett, logNu,
+                     wDecay = wDecay, direction = "two-sided",
+                     sigvMethod = sigvMethod, winsorize_eps = winsorize_eps)
+    pval <- (N + 1 - sum(s0 >= sN)) / (N + 1)
+    S_T <- NULL
+  } else {
+    S_T <- .signed_root(s0, mdl_alt$v, nu_null)
+    sN <- .simnull_t(betasim_null, nu_null, J, Tsize, N, burnin,
+                     Amat_mat, del, WAmat, Bartlett, logNu,
+                     wDecay = wDecay, direction = direction,
+                     sigvMethod = sigvMethod, winsorize_eps = winsorize_eps)
+    pval <- .pvalue_directional(S_T, sN, direction)
+  }
+
+  out <- list(s0 = s0, sN = as.numeric(sN), pval = pval,
+              test_type = "LMC Student-t",
+              null_param = "nu", null_value = nu_null,
+              direction = direction, S_T = S_T,
+              call = cl)
+  class(out) <- "svp_test"
+  return(out)
+}
+
+
+#' LMC Test for GED Shape Parameter
+#'
+#' Performs a Local Monte Carlo (LMC) test of the null hypothesis
+#' \eqn{H_0: \nu = \nu_0} for the shape parameter in an SV(p) model
+#' with GED errors. Testing \eqn{\nu_0 = 2} corresponds to testing normality.
+#'
+#' @inheritParams lmc_t
+#'
+#' @return An object of class \code{"svp_test"}.
+#'
+#' @examples
+#' \donttest{
+#' y <- sim_svp(1000, phi = 0.95, sigy = 1, sigv = 0.2, errorType = "GED", nu = 1.5)$y
+#' test <- lmc_ged(y, p = 1, J = 10, N = 49, nu_null = 2)
+#' print(test)
+#' }
+#'
+#' @export
+lmc_ged <- function(y, p = 1, J = 10, N = 99, nu_null, burnin = 500,
+                    del = 1e-10, wDecay = FALSE, Bartlett = FALSE,
+                    Amat = NULL,
+                    direction = c("two-sided", "less", "greater"),
+                    sigvMethod = "factored", winsorize_eps = 0) {
+  cl <- match.call()
+  direction <- match.arg(direction)
+  y_vec <- as.numeric(y)
+  .validate_test_common(y_vec, J, N, burnin, del)
+  if (!is.numeric(p) || length(p) != 1L || p < 1L)
+    stop("'p' must be a positive integer (>= 1).")
+  if (!is.numeric(nu_null) || length(nu_null) != 1L || nu_null <= 0)
+    stop("'nu_null' must be > 0 for GED distribution.")
+  sigvMethod <- match.arg(sigvMethod, c("hybrid", "direct", "factored"))
+  y_mat <- as.matrix(y_vec)
+  Tsize <- length(y_vec)
+  # Resolve weighting: Amat takes precedence over Bartlett
+  wt <- .resolve_weighting(Amat, Bartlett)
+  if (wt$use_hac) {
+    wa <- .parse_Amat("Weighted", p)
+    Bartlett <- TRUE
+  } else if (is.matrix(wt$Amat)) {
+    wa <- list(Amat = wt$Amat, WAmat = FALSE)
+    Bartlett <- FALSE
+  } else {
+    wa <- .parse_Amat(NULL, p)
+    Bartlett <- FALSE
+  }
+  Amat_mat <- wa$Amat
+  WAmat <- wa$WAmat
+  mdl_alt <- svp(y_vec, p = p, J = J, errorType = "GED", del = del,
+                 wDecay = wDecay, sigvMethod = sigvMethod,
+                 winsorize_eps = winsorize_eps)
+  mdl_null <- mdl_alt
+  mdl_null$v <- nu_null
+  s0_tmp <- Tsize * (LRT_moment_ged(y_mat, mdl_null, Amat_mat, WAmat, del, Bartlett) -
+                       LRT_moment_ged(y_mat, mdl_alt, Amat_mat, WAmat, del, Bartlett))
+  if (is.na(s0_tmp)) stop("Test statistic is NA.")
+  if (s0_tmp < 0) warning("Test statistic is negative (", round(s0_tmp, 4), "); capped at 1e-10.")
+  s0 <- max(s0_tmp, 1e-10)
+  betasim_null <- c(mdl_alt$phi, mdl_alt$sigy, mdl_alt$sigv, nu_null)
+
+  if (direction == "two-sided") {
+    sN <- .simnull_ged(betasim_null, nu_null, J, Tsize, N, burnin,
+                       Amat_mat, del, WAmat, Bartlett, wDecay = wDecay,
+                       direction = "two-sided",
+                       sigvMethod = sigvMethod, winsorize_eps = winsorize_eps)
+    pval <- (N + 1 - sum(s0 >= sN)) / (N + 1)
+    S_T <- NULL
+  } else {
+    S_T <- .signed_root(s0, mdl_alt$v, nu_null)
+    sN <- .simnull_ged(betasim_null, nu_null, J, Tsize, N, burnin,
+                       Amat_mat, del, WAmat, Bartlett, wDecay = wDecay,
+                       direction = direction,
+                       sigvMethod = sigvMethod, winsorize_eps = winsorize_eps)
+    pval <- .pvalue_directional(S_T, sN, direction)
+  }
+
+  out <- list(s0 = s0, sN = as.numeric(sN), pval = pval,
+              test_type = "LMC GED",
+              null_param = "nu", null_value = nu_null,
+              direction = direction, S_T = S_T,
+              call = cl)
+  class(out) <- "svp_test"
+  return(out)
+}
+
+
+#' MMC Test for Student-t Tail Parameter
+#'
+#' Performs a Maximized Monte Carlo (MMC) test of \eqn{H_0: \nu = \nu_0}
+#' by maximizing the MC p-value over nuisance parameters (phi, sigma_y, sigma_v).
+#'
+#' @inheritParams lmc_t
+#' @param eps Numeric vector. Half-width of search region around estimated nuisance
+#'   parameters. Must have length \code{p+2} (one entry per nuisance parameter:
+#'   \eqn{\phi_1,\ldots,\phi_p, \sigma_y, \sigma_v}). Default \code{rep(0.3, p+2)}.
+#' @param threshold Numeric. Target p-value. Default 1.
+#' @param method Character. Optimization method: \code{"pso"} or \code{"GenSA"}.
+#'   Default \code{"pso"}.
+#' @param maxit Integer. Maximum iterations/evaluations. Default depends on method.
+#'
+#' @return A list with optimization output including \code{value} (maximized p-value)
+#'   and \code{par} (nuisance parameters at the maximum).
+#'
+#' @examples
+#' \donttest{
+#' y <- sim_svp(1000, phi = 0.95, sigy = 1, sigv = 0.2, errorType = "Student-t", nu = 5)$y
+#' mmc <- mmc_t(y, p = 1, J = 10, N = 19, nu_null = 5, method = "pso", maxit = 10)
+#' mmc$value
+#' }
+#'
+#' @export
+mmc_t <- function(y, p = 1, J = 10, N = 99, nu_null, burnin = 500,
+                  eps = NULL, threshold = 1, method = "pso", maxit = NULL,
+                  del = 1e-10, wDecay = FALSE, Bartlett = FALSE,
+                  Amat = NULL, logNu = TRUE,
+                  direction = c("two-sided", "less", "greater"),
+                  sigvMethod = "factored", winsorize_eps = 0) {
+  direction <- match.arg(direction)
+  cl <- match.call()
+  y_vec <- as.numeric(y)
+  .validate_test_common(y_vec, J, N, burnin, del)
+  if (!is.numeric(p) || length(p) != 1L || p < 1L)
+    stop("'p' must be a positive integer (>= 1).")
+  if (!is.numeric(nu_null) || length(nu_null) != 1L || nu_null <= 2)
+    stop("'nu_null' must be > 2 for Student-t distribution.")
+  sigvMethod <- match.arg(sigvMethod, c("hybrid", "direct", "factored"))
+  y_mat <- as.matrix(y_vec)
+  Tsize <- length(y_vec)
+  # Resolve weighting: Amat takes precedence over Bartlett
+  wt <- .resolve_weighting(Amat, Bartlett)
+  mdl_alt <- svp(y_vec, p = p, J = J, errorType = "Student-t", del = del,
+                 logNu = logNu, wDecay = wDecay, sigvMethod = sigvMethod,
+                 winsorize_eps = winsorize_eps)
+  p <- length(mdl_alt$phi)
+  if (wt$use_hac) {
+    wa <- .parse_Amat("Weighted", p)
+    Bartlett <- TRUE
+  } else if (is.matrix(wt$Amat)) {
+    wa <- list(Amat = wt$Amat, WAmat = FALSE)
+    Bartlett <- FALSE
+  } else {
+    wa <- .parse_Amat(NULL, p)
+    Bartlett <- FALSE
+  }
+  Amat_mat <- wa$Amat
+  WAmat <- wa$WAmat
+  theta_0 <- c(mdl_alt$phi, mdl_alt$sigy, mdl_alt$sigv)
+  if (is.null(eps)) eps <- rep(0.3, length(theta_0))
+  if (length(eps) != length(theta_0))
+    stop("eps must have length ", length(theta_0),
+         " (p+2: one entry per nuisance parameter phi_1,...,phi_p, sigma_y, sigma_v).")
+  lower <- c(pmax(theta_0[1:p] - eps[1:p], rep(-0.999, p)),
+             max(theta_0[p + 1] - eps[p + 1], 0.01),
+             max(theta_0[p + 2] - eps[p + 2], 0.01))
+  upper <- c(pmin(theta_0[1:p] + eps[1:p], rep(0.999, p)),
+             theta_0[p + 1] + eps[p + 1],
+             theta_0[p + 2] + eps[p + 2])
+  mdl_null <- mdl_alt
+  mdl_null$v <- nu_null
+  s0_tmp <- Tsize * (LRT_moment_t(y_mat, mdl_null, Amat_mat, WAmat, del, Bartlett) -
+                       LRT_moment_t(y_mat, mdl_alt, Amat_mat, WAmat, del, Bartlett))
+  if (!is.finite(s0_tmp)) stop("Test statistic is not finite.")
+  if (s0_tmp < 0) warning("Test statistic is negative (", round(s0_tmp, 4), "); capped at 1e-10.")
+  s0_tmp <- max(s0_tmp, 1e-10)
+  # Pre-draw innovations ONCE for fixed-error MMC (Dufour 2006, eq 4.22)
+  n_total <- burnin + Tsize
+  N_draw <- ceiling(N * 1.5) + 10L
+  innov_t <- list(
+    eta = matrix(rnorm(n_total * N_draw), nrow = n_total, ncol = N_draw),
+    eps = matrix(NA_real_, nrow = n_total, ncol = N_draw)
+  )
+  for (b in seq_len(N_draw)) {
+    innov_t$eps[, b] <- rt(n_total, df = nu_null)
+  }
+  out <- .run_mmc_optimizer(method, theta_0, .mmc_pval_t, lower, upper,
+                            threshold, maxit,
+                            y = y_mat, j = J, N = N, mdl_alt = mdl_alt,
+                            nu_null = nu_null, ini = burnin, Amat = Amat_mat,
+                            WAmat = WAmat,
+                            del = del, Bartlett = Bartlett, logNu = logNu,
+                            wDecay = wDecay, direction = direction,
+                            sigvMethod = sigvMethod,
+                            winsorize_eps = winsorize_eps,
+                            innovations = innov_t)
+  out$value <- -out$value
+  out$s0 <- s0_tmp
+  out$direction <- direction
+  out$call <- cl
+  return(out)
+}
+
+
+#' MMC Test for GED Shape Parameter
+#'
+#' Performs a Maximized Monte Carlo (MMC) test of \eqn{H_0: \nu = \nu_0}
+#' for the GED shape parameter.
+#'
+#' @inheritParams lmc_ged
+#' @param eps Numeric vector. Half-width of search region around estimated nuisance
+#'   parameters. Must have length \code{p+2} (one entry per nuisance parameter:
+#'   \eqn{\phi_1,\ldots,\phi_p, \sigma_y, \sigma_v}). Default \code{rep(0.3, p+2)}.
+#' @param threshold Numeric. Target p-value. Default 1.
+#' @param method Character. Optimization method: \code{"pso"} or \code{"GenSA"}.
+#'   Default \code{"pso"}.
+#' @param maxit Integer. Maximum iterations/evaluations. Default depends on method.
+#'
+#' @return A list with optimization output including \code{value} (maximized p-value)
+#'   and \code{par} (nuisance parameters at the maximum).
+#'
+#' @examples
+#' \donttest{
+#' y <- sim_svp(1000, phi = 0.95, sigy = 1, sigv = 0.2, errorType = "GED", nu = 1.5)$y
+#' mmc <- mmc_ged(y, p = 1, J = 10, N = 19, nu_null = 2, method = "pso", maxit = 10)
+#' mmc$value
+#' }
+#'
+#' @export
+mmc_ged <- function(y, p = 1, J = 10, N = 99, nu_null, burnin = 500,
+                    eps = NULL, threshold = 1, method = "pso", maxit = NULL,
+                    del = 1e-10, wDecay = FALSE, Bartlett = FALSE,
+                    Amat = NULL,
+                    direction = c("two-sided", "less", "greater"),
+                    sigvMethod = "factored", winsorize_eps = 0) {
+  direction <- match.arg(direction)
+  cl <- match.call()
+  y_vec <- as.numeric(y)
+  .validate_test_common(y_vec, J, N, burnin, del)
+  if (!is.numeric(p) || length(p) != 1L || p < 1L)
+    stop("'p' must be a positive integer (>= 1).")
+  if (!is.numeric(nu_null) || length(nu_null) != 1L || nu_null <= 0)
+    stop("'nu_null' must be > 0 for GED distribution.")
+  sigvMethod <- match.arg(sigvMethod, c("hybrid", "direct", "factored"))
+  y_mat <- as.matrix(y_vec)
+  Tsize <- length(y_vec)
+  # Resolve weighting: Amat takes precedence over Bartlett
+  wt <- .resolve_weighting(Amat, Bartlett)
+  mdl_alt <- svp(y_vec, p = p, J = J, errorType = "GED", del = del,
+                 wDecay = wDecay, sigvMethod = sigvMethod,
+                 winsorize_eps = winsorize_eps)
+  p <- length(mdl_alt$phi)
+  if (wt$use_hac) {
+    wa <- .parse_Amat("Weighted", p)
+    Bartlett <- TRUE
+  } else if (is.matrix(wt$Amat)) {
+    wa <- list(Amat = wt$Amat, WAmat = FALSE)
+    Bartlett <- FALSE
+  } else {
+    wa <- .parse_Amat(NULL, p)
+    Bartlett <- FALSE
+  }
+  Amat_mat <- wa$Amat
+  WAmat <- wa$WAmat
+  theta_0 <- c(mdl_alt$phi, mdl_alt$sigy, mdl_alt$sigv)
+  if (is.null(eps)) eps <- rep(0.3, length(theta_0))
+  if (length(eps) != length(theta_0))
+    stop("eps must have length ", length(theta_0),
+         " (p+2: one entry per nuisance parameter phi_1,...,phi_p, sigma_y, sigma_v).")
+  lower <- c(pmax(theta_0[1:p] - eps[1:p], rep(-0.999, p)),
+             max(theta_0[p + 1] - eps[p + 1], 0.01),
+             max(theta_0[p + 2] - eps[p + 2], 0.01))
+  upper <- c(pmin(theta_0[1:p] + eps[1:p], rep(0.999, p)),
+             theta_0[p + 1] + eps[p + 1],
+             theta_0[p + 2] + eps[p + 2])
+  mdl_null <- mdl_alt
+  mdl_null$v <- nu_null
+  s0_tmp <- Tsize * (LRT_moment_ged(y_mat, mdl_null, Amat_mat, WAmat, del, Bartlett) -
+                       LRT_moment_ged(y_mat, mdl_alt, Amat_mat, WAmat, del, Bartlett))
+  if (!is.finite(s0_tmp)) stop("Test statistic is not finite.")
+  if (s0_tmp < 0) warning("Test statistic is negative (", round(s0_tmp, 4), "); capped at 1e-10.")
+  s0_tmp <- max(s0_tmp, 1e-10)
+  # Pre-draw innovations ONCE for fixed-error MMC (Dufour 2006, eq 4.22)
+  n_total <- burnin + Tsize
+  N_draw <- ceiling(N * 1.5) + 10L
+  a_ged <- exp(0.5 * (lgamma(1 / nu_null) - lgamma(3 / nu_null)))
+  innov_ged <- list(
+    eta = matrix(rnorm(n_total * N_draw), nrow = n_total, ncol = N_draw),
+    eps = matrix(NA_real_, nrow = n_total, ncol = N_draw)
+  )
+  for (b in seq_len(N_draw)) {
+    x_gam <- rgamma(n_total, shape = 1 / nu_null, rate = 1)
+    innov_ged$eps[, b] <- sign(runif(n_total) - 0.5) * a_ged * x_gam^(1 / nu_null)
+  }
+  out <- .run_mmc_optimizer(method, theta_0, .mmc_pval_ged, lower, upper,
+                            threshold, maxit,
+                            y = y_mat, j = J, N = N, mdl_alt = mdl_alt,
+                            nu_null = nu_null, ini = burnin, Amat = Amat_mat,
+                            WAmat = WAmat,
+                            del = del, Bartlett = Bartlett, wDecay = wDecay,
+                            direction = direction,
+                            sigvMethod = sigvMethod,
+                            winsorize_eps = winsorize_eps,
+                            innovations = innov_ged)
+  out$value <- -out$value
+  out$direction <- direction
+  out$s0 <- s0_tmp
+  out$call <- cl
+  return(out)
+}
+
+
