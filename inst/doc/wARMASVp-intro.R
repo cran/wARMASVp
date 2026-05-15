@@ -67,6 +67,14 @@ print(test_t)
 test_t_dir <- lmc_t(yt, nu_null = 10, N = 49, Amat = "Weighted", direction = "less")
 print(test_t_dir)
 
+## ----ic-single----------------------------------------------------------------
+fit_ic <- svp(y_test, p = 2, J = 10)
+svp_IC(fit_ic)
+
+## ----ic-sweep-----------------------------------------------------------------
+sel <- svp_AR_order(y_test, pmax = 4, J = 10)
+sel$argmin
+
 ## ----filtering----------------------------------------------------------------
 # Fit model
 fit_filt <- svp(y, p = 1, J = 10)
