@@ -2,7 +2,8 @@ Package: wARMASVp
 Type: Package
 Title: Winsorized ARMA Estimation for Higher-Order Stochastic
         Volatility Models
-Version: 0.2.0
+Version: 0.3.0
+Depends: R (>= 3.5.0)
 Authors@R: c(
     person("Gabriel", "Rodriguez-Rondon",
            email = "gabriel.rodriguezrondon@mail.mcgill.ca",
@@ -19,7 +20,10 @@ Description: Estimation, simulation, hypothesis testing, AR-order selection,
     Carlo (LMC) and Maximized Monte Carlo (MMC) procedures for leverage
     effects, heavy tails, and autoregressive order. AR-order selection is
     also available via information criteria (BIC/AIC) using the Kalman-filter
-    quasi-likelihood and the Hannan-Rissanen ARMA residual variance.
+    quasi-likelihood and the Hannan-Rissanen ARMA residual variance. The
+    Gaussian-mixture Kalman filter uses precomputed optimal mixture tables
+    (deterministic and fast), with the sampled EM fit and the Kim, Shephard
+    and Chib (1998) table retained as options.
     Forecasting is based on Kalman filtering and smoothing. See Ahsan and
     Dufour (2021) <doi:10.1016/j.jeconom.2021.03.008>, Ahsan, Dufour, and
     Rodriguez-Rondon (2025) <doi:10.1111/jtsa.12851>, and Ahsan, Dufour, and
@@ -29,16 +33,17 @@ URL: https://github.com/roga11/wARMASVp
 BugReports: https://github.com/roga11/wARMASVp/issues
 Encoding: UTF-8
 Imports: Rcpp (>= 1.0.0), gsignal, stats
-Suggests: pso, GenSA, testthat (>= 3.0.0), knitr, rmarkdown
+Suggests: pso, GenSA, testthat (>= 3.1.7), knitr, rmarkdown,
+        matrixStats, clue
 LinkingTo: Rcpp, RcppArmadillo
 RoxygenNote: 7.3.3
 VignetteBuilder: knitr
 NeedsCompilation: yes
-Packaged: 2026-05-15 12:58:15 UTC; gabrielrodriguez
+Packaged: 2026-12-01 14:38:36 UTC; gabrielrodriguez
 Author: Gabriel Rodriguez-Rondon [aut, cre] (ORCID:
     <https://orcid.org/0009-0005-3769-9921>),
   Md. Nazmul Ahsan [aut],
   Jean-Marie Dufour [aut]
 Maintainer: Gabriel Rodriguez-Rondon <gabriel.rodriguezrondon@mail.mcgill.ca>
 Repository: CRAN
-Date/Publication: 2026-05-15 15:50:01 UTC
+Date/Publication: 2026-12-01 23:20:02 UTC

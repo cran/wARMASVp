@@ -16,7 +16,7 @@ mmc_lev(
   method = "pso",
   maxit = NULL,
   rho_type = "pearson",
-  del = 1e-10,
+  del = 0,
   trunc_lev = TRUE,
   wDecay = FALSE,
   Bartlett = FALSE,
@@ -24,7 +24,8 @@ mmc_lev(
   errorType = "Gaussian",
   logNu = FALSE,
   sigvMethod = "factored",
-  winsorize_eps = 0
+  winsorize_eps = 0,
+  silence = FALSE
 )
 }
 \arguments{
@@ -40,12 +41,17 @@ mmc_lev(
 
 \item{burnin}{Integer. Burn-in for simulation. Default 500.}
 
-\item{eps}{Numeric vector. Half-width of the search region around the
-estimated nuisance parameters. For Gaussian: length \code{p+2}
-(phi, sigma_y, sigma_v). For Student-t/GED: length \code{p+2}
-(phi, sigma_y, sigma_v; nu bounds set proportionally at +/-30%) or
-length \code{p+3} (phi, sigma_y, sigma_v, nu). Default \code{NULL}
-which uses \code{rep(0.3, p+2)} with proportional nu bounds.}
+\item{eps}{Numeric vector of non-negative half-widths of the search region
+around the estimated nuisance parameters. For Gaussian: length \code{p+2}
+(phi, sigma_y, sigma_v). For Student-t/GED: length \code{p+3}
+(phi, sigma_y, sigma_v, nu), or length \code{p+2} (phi, sigma_y,
+sigma_v), in which case nu gets the half-width \code{0.3}. Default
+\code{NULL}: \code{0.3} for every parameter except \eqn{\sigma_y}, which
+gets \code{0}. A zero entry holds that parameter at its estimate and
+leaves it out of the search. The exception is \code{errorType = "GED"}
+without HAC weighting: the statistic then depends on \eqn{\sigma_y}, so
+its default half-width is \code{0.3} as well; this is in the units of
+\code{y} and should be set to suit the scale of the data.}
 
 \item{threshold}{Numeric. Target p-value (optimization stops if reached).
 Default 1.}
@@ -54,15 +60,20 @@ Default 1.}
 \code{"GenSA"} (generalized simulated annealing).
 Default \code{"pso"}.}
 
-\item{maxit}{Integer or list. Maximum iterations/evaluations for the
-optimizer. Default depends on method.}
+\item{maxit}{Integer. Maximum number of evaluations of the p-value
+function by the optimizer (passed as \code{maxf} to \code{"pso"} and as
+\code{max.call} to \code{"GenSA"}). Default \code{NULL}, which uses 100.}
 
-\item{rho_type}{Character. Correlation type. Default \code{"pearson"}.}
+\item{rho_type}{Character. Correlation type, \code{"pearson"} (default) or
+\code{"kendall"}. \code{"kendall"} is not supported with HAC weighting
+(\code{Amat = "Weighted"} or \code{Bartlett = TRUE}): the HAC weighting
+matrix is designed for the Pearson estimate.}
 
-\item{del}{Numeric. Small constant for log transformation. Default \code{1e-10}.}
+\item{del}{Non-negative offset in \eqn{\log(y_t^2 + \delta)}. Default
+\code{0}; see \code{\link{svp}}.}
 
 \item{trunc_lev}{Logical. Truncate leverage correlation estimate to
-\code{[-0.999, 0.999]}. Default \code{TRUE}.}
+\code{[-0.99, 0.99]}. Default \code{TRUE}.}
 
 \item{wDecay}{Logical. Use decaying weights. Default \code{FALSE}.}
 
@@ -85,14 +96,18 @@ Default \code{FALSE}.}
 
 \item{winsorize_eps}{Number of extreme autocovariance lags to winsorize
 (0 = none). Default 0.}
+
+\item{silence}{Logical. If \code{TRUE}, the optimizer prints no progress
+output. Default \code{FALSE}.}
 }
 \value{
-A list with the optimization output including:
-\describe{
-  \item{value}{Maximized p-value.}
-  \item{par}{Nuisance parameter values at the maximum.}
-}
-Additional fields depend on the optimization method used.
+An object of class \code{"svp_test"}: the optimizer output with
+  \code{pval} (maximized p-value; also available as \code{value}),
+  \code{par} (nuisance parameters at the maximum), \code{s0} (test
+  statistic from the observed data), \code{N}, \code{test_type},
+  \code{null_param} and \code{null_value}. Remaining fields depend on the
+  optimization method; the per-iteration \code{stats} of
+  \code{method = "pso"} are returned only when \code{silence = FALSE}.
 }
 \description{
 Performs a Maximized Monte Carlo (MMC) test of the null hypothesis

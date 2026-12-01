@@ -15,14 +15,15 @@ mmc_t(
   threshold = 1,
   method = "pso",
   maxit = NULL,
-  del = 1e-10,
+  del = 0,
   wDecay = FALSE,
   Bartlett = FALSE,
   Amat = NULL,
   logNu = TRUE,
   direction = c("two-sided", "less", "greater"),
   sigvMethod = "factored",
-  winsorize_eps = 0
+  winsorize_eps = 0,
+  silence = FALSE
 )
 }
 \arguments{
@@ -38,18 +39,24 @@ mmc_t(
 
 \item{burnin}{Integer. Burn-in for simulation. Default 500.}
 
-\item{eps}{Numeric vector. Half-width of search region around estimated nuisance
-parameters. Must have length \code{p+2} (one entry per nuisance parameter:
-\eqn{\phi_1,\ldots,\phi_p, \sigma_y, \sigma_v}). Default \code{rep(0.3, p+2)}.}
+\item{eps}{Numeric vector of non-negative half-widths of the search region
+around the estimated nuisance parameters. Must have length \code{p+2} (one
+entry per nuisance parameter:
+\eqn{\phi_1,\ldots,\phi_p, \sigma_y, \sigma_v}). Default: \code{0.3} for
+every parameter except \eqn{\sigma_y}, which gets \code{0}. A zero entry
+holds that parameter at its estimate and leaves it out of the search.}
 
 \item{threshold}{Numeric. Target p-value. Default 1.}
 
 \item{method}{Character. Optimization method: \code{"pso"} or \code{"GenSA"}.
 Default \code{"pso"}.}
 
-\item{maxit}{Integer. Maximum iterations/evaluations. Default depends on method.}
+\item{maxit}{Integer. Maximum number of evaluations of the p-value
+function by the optimizer (passed as \code{maxf} to \code{"pso"} and as
+\code{max.call} to \code{"GenSA"}). Default \code{NULL}, which uses 100.}
 
-\item{del}{Numeric. Small constant for log transformation. Default \code{1e-10}.}
+\item{del}{Non-negative offset in \eqn{\log(y_t^2 + \delta)}. Default
+\code{0}; see \code{\link{svp}}.}
 
 \item{wDecay}{Logical. Use decaying weights. Default \code{FALSE}.}
 
@@ -71,10 +78,18 @@ Uses signed root of the LR statistic for one-sided tests.}
 
 \item{winsorize_eps}{Numeric. Winsorization threshold for moment conditions.
 Default 0 (no winsorization).}
+
+\item{silence}{Logical. If \code{TRUE}, the optimizer prints no progress
+output. Default \code{FALSE}.}
 }
 \value{
-A list with optimization output including \code{value} (maximized p-value)
-  and \code{par} (nuisance parameters at the maximum).
+An object of class \code{"svp_test"}: the optimizer output with
+  \code{pval} (maximized p-value; also available as \code{value}),
+  \code{par} (nuisance parameters at the maximum), \code{s0} (test
+  statistic from the observed data), \code{N}, \code{test_type},
+  \code{null_param} and \code{null_value}. Remaining fields depend on the
+  optimization method; the per-iteration \code{stats} of
+  \code{method = "pso"} are returned only when \code{silence = FALSE}.
 }
 \description{
 Performs a Maximized Monte Carlo (MMC) test of \eqn{H_0: \nu = \nu_0}

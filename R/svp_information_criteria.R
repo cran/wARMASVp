@@ -29,7 +29,7 @@
 # Sample autocovariances of y*_t = log(y^2 + del) - mean
 # Returns numeric vector of length max_lag + 1: gamma_y*(0..max_lag).
 # Divisor 1/T (consistent with FFT periodogram / Whittle convention).
-.svp_acov_ystar <- function(y, max_lag, del = 1e-10) {
+.svp_acov_ystar <- function(y, max_lag, del = 0) {
   ystar <- log(y^2 + del)
   ystar <- ystar - mean(ystar)
   Tn <- length(ystar)
@@ -43,7 +43,7 @@
 # sigma_pred^2 = gamma_y*(0) - phi' gamma_y*(1:p).
 # Diagnostic; consistency in the SV(p) setting is demonstrated by simulation
 # (Ahsan, Dufour & Rodriguez-Rondon, 2026) rather than analytically.
-.svp_residual_var <- function(fit, y, del = 1e-10) {
+.svp_residual_var <- function(fit, y, del = 0) {
   phi <- as.numeric(fit$phi)
   p <- length(phi)
   gv <- .svp_acov_ystar(y, p, del)
@@ -99,7 +99,7 @@
 }
 
 # Hannan-Rissanen ARMA(p,p) residual variance — wrapper.
-.svp_hr_residual_var <- function(fit, y, del = 1e-10, L_const = 1.5) {
+.svp_hr_residual_var <- function(fit, y, del = 0, L_const = 1.5) {
   ystar <- log(y^2 + del); ystar <- ystar - mean(ystar)
   s1 <- .svp_hr_stage1(ystar, L_const)
   if (is.null(s1$eps)) return(list(sigma2 = NA_real_, T_eff = NA_integer_))
@@ -119,7 +119,7 @@
 #   I(omega_j) = |FFT(y*)|^2 / T,   omega_j = 2*pi*j/T
 #   f_y*(omega) = sigma_v^2 / |1 - sum phi_j e^{-i j omega}|^2 + sigma_eps^2(nu)
 #   ell_W = -0.5 * sum_j [log f(omega_j) + I(omega_j) / f(omega_j)]
-.svp_whittle_loglik <- function(fit, y, errorType, del = 1e-10) {
+.svp_whittle_loglik <- function(fit, y, errorType, del = 0) {
   ystar <- log(y^2 + del)
   ystar <- ystar - mean(ystar)
   Tn <- length(ystar)
@@ -169,7 +169,7 @@
 #'         \code{filter_method = "mixture"} uses the Gaussian mixture
 #'         Kalman filter (Kim, Shephard and Chib 1998). \code{BIC_Kalman}
 #'         is the primary recommended criterion: Schwarz-consistent under
-#'         the Bayes-optimal leverage proxy (see \code{proxy} argument)
+#'         the Bayes-optimal leverage proxy of \code{\link{filter_svp}}
 #'         and strong finite-sample performance across the simulation
 #'         grid (Ahsan, Dufour and Rodriguez-Rondon 2026).
 #'         \code{AIC_Kalman} is Shibata-efficient
@@ -250,21 +250,26 @@
 #'   \code{\link{filter_svp}} for \code{*_Kalman} criteria. One of
 #'   \code{"mixture"} (default, recommended), \code{"corrected"}, or
 #'   \code{"particle"}.
-#' @param proxy Character. Leverage proxy passed to \code{\link{filter_svp}}.
-#'   \code{"bayes_optimal"} (default here, unlike \code{filter_svp})
-#'   removes the \eqn{O(T)} log-likelihood bias of the û-proxy under
-#'   Student-t leverage and restores Schwarz consistency of \code{BIC_Kalman}.
-#'   \code{"u"} reproduces the paper-faithful (Remark 3.5) Kalman likelihood;
-#'   set this if you need IC values that match the filter's default behavior.
+#' @param mixture Character. Source of the GMKF measurement mixture when
+#'   \code{filter_method = "mixture"}: \code{"optimal"} (default,
+#'   precomputed tables), \code{"ksc"} (published KSC table; Gaussian,
+#'   \code{K = 7} only) or \code{"em"} (legacy sampled EM fit). With the
+#'   default, the Kalman criteria are fully deterministic — the sampled EM's
+#'   seed sensitivity (which could move \code{BIC_Kalman} differences across
+#'   \eqn{p} by several nats at large \eqn{T}) is gone. See
+#'   \code{\link{filter_svp}}.
 #' @param K Integer. Number of mixture components for
-#'   \code{filter_method = "mixture"}. Default 7 (KSC).
+#'   \code{filter_method = "mixture"}. Default 7. Under
+#'   \code{mixture = "optimal"} only 7, 10, 12 or 16 are available.
 #' @param M Integer. Number of particles for
 #'   \code{filter_method = "particle"}. Default 1000. Ignored for other
 #'   filter methods.
-#' @param seed Integer. Random seed for the bootstrap particle filter.
-#'   Default 42. Ignored for non-particle filters.
-#' @param del Numeric. Small constant added inside \eqn{\log} to avoid
-#'   \eqn{\log 0}. Default \code{1e-10}.
+#' @param seed Integer. Random seed for the bootstrap particle filter and
+#'   the \code{mixture = "em"} fit. Default 42. Has no effect under the
+#'   default \code{mixture = "optimal"}.
+#' @param del Non-negative offset in \eqn{\log(y_t^2 + \delta)}. Default
+#'   \code{NULL} uses the value the model was estimated with
+#'   (\code{fit$del}); see \code{\link{svp}}.
 #'
 #' @return Named numeric vector of the requested criteria. Lower is better.
 #'
@@ -334,9 +339,9 @@ svp_IC <- function(fit,
                    criteria = c("BIC_Kalman", "AIC_Kalman",
                                 "BIC_HR", "AIC_HR"),
                    filter_method = c("mixture", "corrected", "particle"),
-                   proxy = c("bayes_optimal", "u"),
+                   mixture = c("optimal", "ksc", "em"),
                    K = 7L, M = 1000L, seed = 42L,
-                   del = 1e-10) {
+                   del = NULL) {
   if (!inherits(fit, c("svp", "svp_t", "svp_ged")))
     stop("'fit' must be an svp() output (class 'svp', 'svp_t' or 'svp_ged').")
 
@@ -346,7 +351,7 @@ svp_IC <- function(fit,
                 "BIC_YW", "AIC_YW")
   criteria <- match.arg(criteria, choices = all_crit, several.ok = TRUE)
   filter_method <- match.arg(filter_method)
-  proxy <- match.arg(proxy)
+  mixture <- match.arg(mixture)
 
   errorType <- fit$errorType
   if (is.null(errorType))
@@ -355,6 +360,8 @@ svp_IC <- function(fit,
 
   y <- as.numeric(fit$y)
   if (length(y) < 4L) stop("Series too short for IC computation.")
+  if (is.null(del)) del <- fit$del
+  .check_del(y, del)
 
   Tn <- length(y)
   p  <- length(fit$phi)
@@ -392,9 +399,20 @@ svp_IC <- function(fit,
 
   # Kalman QML criteria
   if (any(c("AIC_Kalman", "BIC_Kalman", "AICc_Kalman") %in% criteria)) {
+    # Validate the (mixture, K) combination BEFORE the tryCatch below, so an
+    # unsupported choice errors loudly instead of surfacing as silent NA ICs.
+    if (isTRUE(fit$sigeps_method == "estimated") && filter_method != "corrected")
+      stop("fits with sigeps = 'estimated' support filter_method = 'corrected' only.")
+    if (filter_method == "mixture") {
+      dist_name <- switch(errorType,
+                          "Gaussian" = "gaussian",
+                          "Student-t" = "student_t",
+                          "GED" = "ged")
+      .validate_mixture_choice(mixture, K, dist_name)
+    }
     filt <- tryCatch(
-      filter_svp(fit, method = filter_method, proxy = proxy,
-                 K = K, M = M, seed = seed, del = del),
+      filter_svp(fit, method = filter_method,
+                 mixture = mixture, K = K, M = M, seed = seed, del = del),
       error = function(e) NULL
     )
     if (!is.null(filt) && is.finite(filt$loglik)) {
@@ -428,10 +446,15 @@ svp_IC <- function(fit,
 #'   \code{"GED"}. Default \code{"Gaussian"}.
 #' @param rho_type,del,trunc_lev,wDecay,logNu,sigvMethod,winsorize_eps Other
 #'   arguments passed to \code{\link{svp}}.
+#' @param sigeps Character, passed to \code{\link{svp}}: \code{"theoretical"}
+#'   (default) or \code{"estimated"} (Gaussian errors only; requires
+#'   \code{filter_method = "corrected"} for the \code{*_Kalman} criteria).
 #' @param filter_method Character. Filter method for \code{*_Kalman}
 #'   criteria. Default \code{"mixture"}.
-#' @param proxy Character. Leverage proxy. Default \code{"bayes_optimal"}
-#'   for IC consistency under Student-t leverage. See \code{\link{svp_IC}}.
+#' @param mixture Character. Source of the GMKF measurement mixture:
+#'   \code{"optimal"} (default, precomputed tables — the whole sweep is then
+#'   deterministic), \code{"ksc"} or \code{"em"}. See \code{\link{svp_IC}}
+#'   and \code{\link{filter_svp}}.
 #' @param K,M,seed Filter arguments passed to \code{\link{filter_svp}}.
 #' @param criteria Character vector of criteria to compute. Default
 #'   returns the four recommended criteria: \code{c("BIC_Kalman",
@@ -463,16 +486,19 @@ svp_IC <- function(fit,
 #' @export
 svp_AR_order <- function(y, pmax = 6L,
                          J = 10L, leverage = FALSE, errorType = "Gaussian",
-                         rho_type = "pearson", del = 1e-10, trunc_lev = TRUE,
+                         rho_type = "pearson", del = 0, trunc_lev = TRUE,
                          wDecay = FALSE, logNu = FALSE,
                          sigvMethod = "factored", winsorize_eps = 0L,
+                         sigeps = c("theoretical", "estimated"),
                          filter_method = "mixture",
-                         proxy = c("bayes_optimal", "u"),
+                         mixture = c("optimal", "ksc", "em"),
                          K = 7L, M = 1000L, seed = 42L,
                          criteria = c("BIC_Kalman", "AIC_Kalman",
                                       "BIC_HR", "AIC_HR")) {
   pmax <- as.integer(pmax)
   if (pmax < 1L) stop("'pmax' must be a positive integer.")
+  # Checked here: the per-p tryCatch below would turn the error into NA rows.
+  .check_del(as.numeric(y), del)
 
   all_crit <- c("BIC_Kalman", "AIC_Kalman", "AICc_Kalman",
                 "BIC_Whittle",
@@ -480,7 +506,22 @@ svp_AR_order <- function(y, pmax = 6L,
                 "BIC_YW", "AIC_YW")
   criteria <- match.arg(criteria, choices = all_crit, several.ok = TRUE)
   filter_method <- match.arg(filter_method, c("mixture", "corrected", "particle"))
-  proxy <- match.arg(proxy)
+  mixture <- match.arg(mixture)
+  sigeps <- match.arg(sigeps)
+  if (sigeps == "estimated") {
+    # Same rules as svp(); checked here so they error instead of being
+    # swallowed by the per-p tryCatch below.
+    if (errorType != "Gaussian")
+      stop("sigeps = 'estimated' applies to errorType = 'Gaussian' only.")
+    if (leverage)
+      stop("leverage = TRUE is not supported with sigeps = 'estimated'.")
+    if (sigvMethod == "hybrid")
+      stop("sigvMethod = 'hybrid' is not supported with sigeps = 'estimated'.")
+    if (filter_method != "corrected" &&
+        any(c("AIC_Kalman", "BIC_Kalman", "AICc_Kalman") %in% criteria))
+      stop("sigeps = 'estimated' requires filter_method = 'corrected' for the ",
+           "*_Kalman criteria.")
+  }
 
   # Pre-allocate IC_mat in the order requested by the user (criteria arg).
   # Note: row names follow the user-specified ordering.
@@ -493,14 +534,15 @@ svp_AR_order <- function(y, pmax = 6L,
       svp(y, p = p, J = J, leverage = leverage, errorType = errorType,
           rho_type = rho_type, del = del, trunc_lev = trunc_lev,
           wDecay = wDecay, logNu = logNu,
-          sigvMethod = sigvMethod, winsorize_eps = winsorize_eps),
+          sigvMethod = sigvMethod, winsorize_eps = winsorize_eps,
+          sigeps = sigeps),
       error = function(e) NULL
     )
     fits[[p]] <- fit
     if (!is.null(fit)) {
       IC_mat[, p] <- svp_IC(fit, criteria = criteria,
                              filter_method = filter_method,
-                             proxy = proxy,
+                             mixture = mixture,
                              K = K, M = M, seed = seed, del = del)
     }
   }

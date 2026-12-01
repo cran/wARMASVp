@@ -12,7 +12,7 @@ lmc_lev(
   rho_null = 0,
   burnin = 500,
   rho_type = "pearson",
-  del = 1e-10,
+  del = 0,
   trunc_lev = TRUE,
   wDecay = FALSE,
   Bartlett = FALSE,
@@ -36,12 +36,16 @@ lmc_lev(
 
 \item{burnin}{Integer. Burn-in for simulation. Default 500.}
 
-\item{rho_type}{Character. Correlation type. Default \code{"pearson"}.}
+\item{rho_type}{Character. Correlation type, \code{"pearson"} (default) or
+\code{"kendall"}. \code{"kendall"} is not supported with HAC weighting
+(\code{Amat = "Weighted"} or \code{Bartlett = TRUE}): the HAC weighting
+matrix is designed for the Pearson estimate.}
 
-\item{del}{Numeric. Small constant for log transformation. Default \code{1e-10}.}
+\item{del}{Non-negative offset in \eqn{\log(y_t^2 + \delta)}. Default
+\code{0}; see \code{\link{svp}}.}
 
 \item{trunc_lev}{Logical. Truncate leverage correlation estimate to
-\code{[-0.999, 0.999]}. Default \code{TRUE}.}
+\code{[-0.99, 0.99]}. Default \code{TRUE}.}
 
 \item{wDecay}{Logical. Use decaying weights. Default \code{FALSE}.}
 

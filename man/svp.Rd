@@ -11,12 +11,13 @@ svp(
   leverage = FALSE,
   errorType = "Gaussian",
   rho_type = "pearson",
-  del = 1e-10,
+  del = 0,
   trunc_lev = TRUE,
   wDecay = FALSE,
   logNu = FALSE,
   sigvMethod = "factored",
-  winsorize_eps = 0
+  winsorize_eps = 0,
+  sigeps = c("theoretical", "estimated")
 )
 }
 \arguments{
@@ -36,13 +37,20 @@ autocovariance blocks used. Default is 10.}
 \item{rho_type}{Character. Correlation type for leverage estimation. One of
 \code{"pearson"} (default), \code{"kendall"}, or \code{"both"}.}
 
-\item{del}{Numeric. Small constant for log transformation:
-\eqn{\log(y_t^2 + \delta)}. Default is \code{1e-10}.}
+\item{del}{Non-negative number. Offset in the log transformation
+\eqn{\log(y_t^2 + \delta)}. Default \code{0} (no offset), which requires
+every \eqn{y_t} to be non-zero; if \code{y} contains zeros, an error asks
+for a positive value. A positive \code{del} should be small relative to
+\eqn{y_t^2}: the estimates depend on it and are then no longer invariant
+to the scale of \code{y}.}
 
 \item{trunc_lev}{Logical. If \code{TRUE}, truncate the estimated leverage
-parameter to \code{[-0.999, 0.999]}. Default is \code{TRUE}. Setting to
-\code{FALSE} can reduce bias in some cases but may yield estimates
-outside the parameter space.}
+parameter to \code{[-0.99, 0.99]}. Default is \code{TRUE}. At
+\eqn{|\delta_p| = 1} the model is singular (the volatility innovation
+becomes a deterministic function of the return shock) and the filters of
+\code{\link{filter_svp}} lose all state noise, so the bound is kept
+strictly inside the parameter space. Setting to \code{FALSE} can reduce
+bias in some cases but may yield estimates outside the parameter space.}
 
 \item{wDecay}{Logical. Use linearly decaying weights in the WLS estimation.
 Default is \code{FALSE}.}
@@ -57,9 +65,25 @@ dominates RMSE in most settings, see ADRR 2025);
 \code{"hybrid"} — AD2021 closed-form for \eqn{p = 1}, falls back to
 \code{"direct"} for \eqn{p \ge 2} (Student-t and GED only).}
 
-\item{winsorize_eps}{Integer. Number of extreme autocovariance lags to
-winsorize (\code{0} = none). Used in Student-t and GED
-\eqn{\sigma_\varepsilon^2} estimation. Default \code{0}.}
+\item{winsorize_eps}{Integer or logical. Number of autocovariance lags pooled
+in the moment estimate of \eqn{\sigma_\varepsilon^2} (\code{0} = single-lag
+estimator; \code{TRUE} = pool \code{J} lags). The estimate drives
+\eqn{\hat\nu} for Student-t and GED and is reported as \code{sigeps} for
+every error type. Default \code{0}.}
+
+\item{sigeps}{Character, Gaussian errors only. \code{"theoretical"}
+(default): the measurement noise \eqn{\varepsilon_t = \log z_t^2} has the
+log-chi-square variance \eqn{\pi^2/2}, as implied by \eqn{z_t \sim N(0,1)}.
+\code{"estimated"}: \eqn{\sigma_\varepsilon^2} is the distribution-free
+moment estimate instead, \eqn{\sigma_v} is computed from it, the Kalman
+filter uses it, and \eqn{\sigma_y} is identified by
+\eqn{E[\log z_t^2] = -\sigma_\varepsilon^2/2} (so that
+\eqn{E[y_t^2 | w_t] = \sigma_y^2 \exp(w_t)} under Gaussian
+\eqn{\varepsilon_t}). Intended for measurement-error volatility proxies
+such as realized volatility, where \eqn{\sigma_\varepsilon^2} is far below
+\eqn{\pi^2/2}; on squared returns the theoretical value is appropriate.
+Not available with \code{leverage = TRUE}, \code{sigvMethod = "hybrid"},
+the mixture or particle filters, or \code{\link{svpSE}}.}
 }
 \value{
 Depending on \code{errorType}:
@@ -75,6 +99,25 @@ The \code{"svp"} class contains:
   \item{phi}{Numeric vector of AR coefficients.}
   \item{sigv}{Standard deviation of volatility innovations.}
   \item{sigy}{Unconditional standard deviation.}
+  \item{sigeps}{Distribution-free moment estimate of
+    \eqn{\sigma_\varepsilon}, the standard deviation of
+    \eqn{\varepsilon_t = \log z_t^2} (\code{NA} if the variance estimate is
+    not positive).}
+  \item{sigeps_nu}{The \eqn{\sigma_\varepsilon} the fitted model carries into
+    \code{sigv}, the filters and the forecasts: \eqn{\pi/\sqrt{2}} for
+    Gaussian errors, \eqn{\sigma_\varepsilon(\hat\nu)} for Student-t and GED.}
+  \item{mubar}{\eqn{E[\log z_t^2]} under the fitted model, so that
+    \code{mu = log(sigy^2) + mubar}.}
+  \item{nu_boundary}{Student-t and GED only: \code{TRUE} if \eqn{\hat\nu}
+    sits at a bound of its search interval, in which case \code{sigeps_nu}
+    differs from \code{sigeps}. \code{NA} for Gaussian errors.}
+  \item{sigeps_method}{How \code{sigeps_nu} was obtained:
+    \code{"theoretical"}, \code{"estimated"} (Gaussian) or \code{"nu"}
+    (Student-t, GED).}
+  \item{sigeps_fallback}{Estimated mode only: \code{"none"}, or
+    \code{"pooled"} if the single-lag estimate was outside
+    \eqn{(0, \mathrm{var}(\log y_t^2))} and the pooled \code{J}-lag estimate
+    was used instead.}
   \item{rho}{Leverage parameter (if estimated, otherwise \code{NA}).}
   \item{y}{The original data.}
   \item{p, J}{Model order and winsorizing parameter.}

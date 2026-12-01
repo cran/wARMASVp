@@ -8,11 +8,11 @@ svp_IC(
   fit,
   criteria = c("BIC_Kalman", "AIC_Kalman", "BIC_HR", "AIC_HR"),
   filter_method = c("mixture", "corrected", "particle"),
-  proxy = c("bayes_optimal", "u"),
+  mixture = c("optimal", "ksc", "em"),
   K = 7L,
   M = 1000L,
   seed = 42L,
-  del = 1e-10
+  del = NULL
 )
 }
 \arguments{
@@ -32,25 +32,30 @@ opt-in criterion.}
 \code{"mixture"} (default, recommended), \code{"corrected"}, or
 \code{"particle"}.}
 
-\item{proxy}{Character. Leverage proxy passed to \code{\link{filter_svp}}.
-\code{"bayes_optimal"} (default here, unlike \code{filter_svp})
-removes the \eqn{O(T)} log-likelihood bias of the û-proxy under
-Student-t leverage and restores Schwarz consistency of \code{BIC_Kalman}.
-\code{"u"} reproduces the paper-faithful (Remark 3.5) Kalman likelihood;
-set this if you need IC values that match the filter's default behavior.}
+\item{mixture}{Character. Source of the GMKF measurement mixture when
+\code{filter_method = "mixture"}: \code{"optimal"} (default,
+precomputed tables), \code{"ksc"} (published KSC table; Gaussian,
+\code{K = 7} only) or \code{"em"} (legacy sampled EM fit). With the
+default, the Kalman criteria are fully deterministic — the sampled EM's
+seed sensitivity (which could move \code{BIC_Kalman} differences across
+\eqn{p} by several nats at large \eqn{T}) is gone. See
+\code{\link{filter_svp}}.}
 
 \item{K}{Integer. Number of mixture components for
-\code{filter_method = "mixture"}. Default 7 (KSC).}
+\code{filter_method = "mixture"}. Default 7. Under
+\code{mixture = "optimal"} only 7, 10, 12 or 16 are available.}
 
 \item{M}{Integer. Number of particles for
 \code{filter_method = "particle"}. Default 1000. Ignored for other
 filter methods.}
 
-\item{seed}{Integer. Random seed for the bootstrap particle filter.
-Default 42. Ignored for non-particle filters.}
+\item{seed}{Integer. Random seed for the bootstrap particle filter and
+the \code{mixture = "em"} fit. Default 42. Has no effect under the
+default \code{mixture = "optimal"}.}
 
-\item{del}{Numeric. Small constant added inside \eqn{\log} to avoid
-\eqn{\log 0}. Default \code{1e-10}.}
+\item{del}{Non-negative offset in \eqn{\log(y_t^2 + \delta)}. Default
+\code{NULL} uses the value the model was estimated with
+(\code{fit$del}); see \code{\link{svp}}.}
 }
 \value{
 Named numeric vector of the requested criteria. Lower is better.
@@ -76,7 +81,7 @@ argument.
         \code{filter_method = "mixture"} uses the Gaussian mixture
         Kalman filter (Kim, Shephard and Chib 1998). \code{BIC_Kalman}
         is the primary recommended criterion: Schwarz-consistent under
-        the Bayes-optimal leverage proxy (see \code{proxy} argument)
+        the Bayes-optimal leverage proxy of \code{\link{filter_svp}}
         and strong finite-sample performance across the simulation
         grid (Ahsan, Dufour and Rodriguez-Rondon 2026).
         \code{AIC_Kalman} is Shibata-efficient

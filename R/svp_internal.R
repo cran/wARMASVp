@@ -2,6 +2,45 @@
 # Internal estimation helpers called by svp() in estim.R
 # =========================================================================== #
 
+# Validate the log-transform offset. del = 0 (the default) uses log(y^2)
+# itself, which needs every y_t to be non-zero.
+.check_del <- function(y, del) {
+  if (!is.numeric(del) || length(del) != 1L || !is.finite(del) || del < 0)
+    stop("'del' must be a non-negative number.", call. = FALSE)
+  if (del == 0) {
+    zero <- which(y^2 == 0)
+    if (length(zero) > 0L)
+      stop("'y' contains ", length(zero), " zero value(s) (first at index ",
+           zero[1L], "), so log(y^2) is not finite. Set 'del' to a small ",
+           "positive number to use log(y^2 + del); choose it small relative ",
+           "to y^2 (here mean(y^2) = ", signif(mean(y^2), 3), "), since the ",
+           "estimates depend on it.", call. = FALSE)
+  }
+  invisible(NULL)
+}
+
+# Validate the MMC half-widths: one finite, non-negative number per nuisance
+# parameter (0 holds that parameter at its estimate).
+.check_eps <- function(eps) {
+  if (!is.numeric(eps) || anyNA(eps) || any(!is.finite(eps)) || any(eps < 0))
+    stop("'eps' must be a numeric vector of finite, non-negative half-widths ",
+         "(0 holds a parameter at its estimate).", call. = FALSE)
+  invisible(NULL)
+}
+
+# The HAC weighting matrix is built from the per-observation Pearson cross
+# product, so it does not match the Kendall leverage moment.
+.check_kendall_hac <- function(rho_type, use_hac) {
+  if (identical(rho_type, "kendall") && use_hac)
+    stop("rho_type = \"kendall\" is not supported with HAC weighting ",
+         "(Amat = \"Weighted\" or Bartlett = TRUE). The HAC weighting matrix ",
+         "is designed for the Pearson estimate, so testing with it under ",
+         "Kendall is not supported at this time. Use rho_type = \"pearson\", ",
+         "or the identity weighting with rho_type = \"kendall\".",
+         call. = FALSE)
+  invisible(NULL)
+}
+
 
 # =========================================================================== #
 # Correction factors and helper functions for leverage under heavy tails
@@ -145,7 +184,7 @@ correction_factor_ged_approx <- function(nu, n_nodes = 200L) {
 #' @param p AR order
 #' @param rho_type "pearson", "kendall", or "both"
 #' @param del Small constant for log transform
-#' @param trunc_lev Logical: truncate rho to [-0.999, 0.999]
+#' @param trunc_lev Logical: truncate rho to [-0.99, 0.99]
 #' @param wDecay Logical: decaying weights (passed from original estimation)
 #' @param errorType "Gaussian", "Student-t", or "GED"
 #' @return Updated model object with leverage fields added
@@ -203,18 +242,18 @@ correction_factor_ged_approx <- function(nu, n_nodes = 200L) {
   if (rho_type == "pearson") {
     EH <- .compute_EH(y, "pearson")
     rho_val <- .compute_delta(EH)
-    if (trunc_lev && !is.na(rho_val)) rho_val <- max(-0.999, min(0.999, rho_val))
+    if (trunc_lev && !is.na(rho_val)) rho_val <- max(-0.99, min(0.99, rho_val))
   } else if (rho_type == "kendall") {
     EH <- .compute_EH(y, "kendall")
     rho_val <- .compute_delta(EH)
-    if (trunc_lev && !is.na(rho_val)) rho_val <- max(-0.999, min(0.999, rho_val))
+    if (trunc_lev && !is.na(rho_val)) rho_val <- max(-0.99, min(0.99, rho_val))
   } else if (rho_type == "both") {
     EH_pea <- .compute_EH(y, "pearson")
     EH_ken <- .compute_EH(y, "kendall")
     rho_val <- .compute_delta(EH_pea)
     rho_ken <- .compute_delta(EH_ken)
-    if (trunc_lev && !is.na(rho_val)) rho_val <- max(-0.999, min(0.999, rho_val))
-    if (trunc_lev && !is.na(rho_ken)) rho_ken <- max(-0.999, min(0.999, rho_ken))
+    if (trunc_lev && !is.na(rho_val)) rho_val <- max(-0.99, min(0.99, rho_val))
+    if (trunc_lev && !is.na(rho_ken)) rho_ken <- max(-0.99, min(0.99, rho_ken))
     out$rho_kendall <- rho_ken
     out$rho_pearson <- rho_val
   } else {
@@ -242,9 +281,52 @@ correction_factor_ged_approx <- function(nu, n_nodes = 200L) {
 }
 
 
+# --- Distribution-free moment estimate of sigma_eps^2 (shared by all families) ---
+# ys: centred log(y^2 + del) as an N x 1 matrix; var_ly2 = var(log(y^2 + del));
+# phi: AR coefficients; N = length(y); J = winsorizing parameter.
+# winsorize_eps: 0 / FALSE = single-lag estimator, sigma_eps^2 = gamma(0) -
+# gamma(1)/rho_w(1) (SVHT eq. 18); TRUE = pool J lags; integer > 0 = pool that
+# many lags by OLS of gamma(k) on rho_w(k) (SVHT eq. 69).
+# Returns the raw variance estimate. It can be <= 0 in finite samples.
+.sigeps2_moment <- function(ys, var_ly2, phi, N, J, winsorize_eps = 0) {
+  J_w <- 0L
+  if (is.logical(winsorize_eps)) {
+    if (winsorize_eps) J_w <- J
+  } else if (is.numeric(winsorize_eps) && winsorize_eps > 0) {
+    J_w <- as.integer(winsorize_eps)
+  }
+  if (J_w > 0L) {
+    rho_w_all <- as.numeric(stats::ARMAacf(ar = phi, lag.max = J_w)[-1])
+    gam_all <- numeric(J_w)
+    for (k in seq_len(J_w)) {
+      gam_all[k] <- (1 / (N - 1)) * as.numeric(
+        t(ys[(k + 1):N, , drop = FALSE]) %*% ys[1:(N - k), , drop = FALSE])
+    }
+    gamma_w0_ols <- sum(gam_all * rho_w_all) / sum(rho_w_all^2)
+    se2 <- var_ly2 - gamma_w0_ols
+  } else {
+    rho_w1 <- as.numeric(stats::ARMAacf(ar = phi, lag.max = 1)[2])
+    gam1 <- (1 / (N - 1)) * as.numeric(
+      t(ys[2:N, , drop = FALSE]) %*% ys[1:(N - 1), , drop = FALSE])
+    se2 <- var_ly2 - gam1 / rho_w1
+  }
+  as.numeric(se2)
+}
+
+# sigma_eps (not squared) from the raw variance estimate; NA when the estimate
+# is not positive (silent unless warn = TRUE).
+.sigeps_raw <- function(se2, warn = FALSE) {
+  if (is.finite(se2) && se2 > 0) return(sqrt(se2))
+  if (warn)
+    warning("Moment estimate of sigma_eps^2 is not positive (", signif(se2, 4),
+            "); 'sigeps' set to NA.")
+  NA_real_
+}
+
 # --- Gaussian SV(p) estimation (with optional leverage) ---
 .svp_gaussian <- function(y, p, J, leverage, rho_type, del, trunc_lev, wDecay,
-                          sigvMethod = "factored") {
+                          sigvMethod = "factored", winsorize_eps = 0,
+                          sigeps = "theoretical") {
   y <- as.numeric(y)
   if (length(y) < 2 * p + J) {
     stop("Time series too short for the given p and J.")
@@ -260,8 +342,24 @@ correction_factor_ged_approx <- function(nu, n_nodes = 200L) {
   ys_g <- ly2 - mean(ly2)
   N_g <- length(ly2)
   var_ly2 <- stats::var(as.numeric(ly2))
-  sig_eps2 <- (pi^2) / 2
   phi_g <- as.numeric(para$phi)
+  # Distribution-free moment estimate of sigma_eps^2; diagnostic in the
+  # theoretical mode, the model's sigma_eps^2 in the estimated mode
+  se2_raw <- .sigeps2_moment(as.matrix(ys_g), var_ly2, phi_g, N_g, J, winsorize_eps)
+  sigeps_fallback <- "none"
+  if (sigeps == "estimated") {
+    sig_eps2 <- se2_raw
+    if (!(is.finite(sig_eps2) && sig_eps2 > 0 && sig_eps2 < var_ly2)) {
+      sig_eps2 <- .sigeps2_moment(as.matrix(ys_g), var_ly2, phi_g, N_g, J, TRUE)
+      sigeps_fallback <- "pooled"
+      if (!(is.finite(sig_eps2) && sig_eps2 > 0 && sig_eps2 < var_ly2))
+        stop("sigeps = 'estimated': the moment estimate of sigma_eps^2 is not in ",
+             "(0, var(log(y^2 + del))) with either the single-lag or the pooled ",
+             "estimator; the series does not support the estimated mode.")
+    }
+  } else {
+    sig_eps2 <- (pi^2) / 2
+  }
   if (sigvMethod == "direct") {
     gam_vec_g <- numeric(p)
     for (k in seq_len(p)) {
@@ -275,6 +373,10 @@ correction_factor_ged_approx <- function(nu, n_nodes = 200L) {
     para$sigv <- sqrt(abs(sv2))
   }
   # else "hybrid": keep C++ result as-is
+  if (sigeps == "estimated") {
+    # sigma_y identified by E[log z^2] = -sigma_eps^2/2 (E[exp(eps)] = 1)
+    para$sigy <- sqrt(exp(para$mu + sig_eps2 / 2))
+  }
   para$theta <- c(para$phi, para$sigy, para$sigv)
   # Metadata
   para$rho <- NA_real_
@@ -288,6 +390,13 @@ correction_factor_ged_approx <- function(nu, n_nodes = 200L) {
   para$trunc_lev <- trunc_lev
   para$rho_type <- NA_character_
   para$sigvMethod <- sigvMethod
+  para$winsorize_eps <- winsorize_eps
+  para$sigeps <- .sigeps_raw(se2_raw, warn = (sigeps == "estimated"))
+  para$sigeps_nu <- sqrt(sig_eps2)
+  para$mubar <- if (sigeps == "estimated") -sig_eps2 / 2 else digamma(0.5) + log(2)
+  para$nu_boundary <- NA
+  para$sigeps_method <- sigeps
+  para$sigeps_fallback <- if (sigeps == "estimated") sigeps_fallback else NA_character_
   class(para) <- "svp"
   # Step 3: leverage post-processing (if requested)
   if (leverage) {
@@ -308,36 +417,14 @@ correction_factor_ged_approx <- function(nu, n_nodes = 200L) {
   para_base <- svpCpp_nolev(as.numeric(y), p, J, del, wDecay)
   phi_reg <- as.numeric(para_base$phi)
   var_ly2 <- stats::var(as.numeric(ly2))
-  # Estimate sigma_eps^2
-  # winsorize_eps: 0 or FALSE = off; TRUE = use J; integer > 0 = use that as J_w
-  J_w <- 0L
-  if (is.logical(winsorize_eps)) {
-    if (winsorize_eps) J_w <- J
-  } else if (is.numeric(winsorize_eps) && winsorize_eps > 0) {
-    J_w <- as.integer(winsorize_eps)
-  }
-  if (J_w > 0L) {
-    # OLS winsorized estimator (SVHT Eq. 69): average gamma_w(0) across J_w lags
-    rho_w_all <- as.numeric(stats::ARMAacf(ar = phi_reg, lag.max = J_w)[-1])
-    gam_all <- numeric(J_w)
-    for (k in seq_len(J_w)) {
-      gam_all[k] <- (1 / (N - 1)) * as.numeric(
-        t(ys[(k + 1):N, , drop = FALSE]) %*% ys[1:(N - k), , drop = FALSE])
-    }
-    gamma_w0_ols <- sum(gam_all * rho_w_all) / sum(rho_w_all^2)
-    se2 <- var_ly2 - gamma_w0_ols
-  } else {
-    # Single-lag estimator (SVHT Eq. 18): sigma_eps^2 = gamma(0) - gamma(1)/rho_w(1)
-    rho_w1 <- as.numeric(stats::ARMAacf(ar = phi_reg, lag.max = 1)[2])
-    gam1 <- (1 / (N - 1)) * as.numeric(
-      t(ys[2:N, , drop = FALSE]) %*% ys[1:(N - 1), , drop = FALSE])
-    se2 <- var_ly2 - gam1 / rho_w1
-  }
+  # Estimate sigma_eps^2 (distribution-free moment estimate; see .sigeps2_moment)
+  se2 <- .sigeps2_moment(ys, var_ly2, phi_reg, N, J, winsorize_eps)
   se2b <- as.numeric(se2) - psigamma(0.5, 1)
   # Estimate nu via root-finding on trigamma: psigamma(nu/2, 1) = se2b (C++)
   nu_lower <- 2.01
   nu_upper <- 500
   nuh <- find_nu_t_cpp(se2b, nu_lower, nu_upper, logNu)
+  nu_boundary <- (nuh >= nu_upper) || (nuh <= nu_lower)
   if (nuh >= nu_upper) {
     warning("Estimated nu at upper boundary (", nu_upper,
             "); tails indistinguishable from Gaussian.")
@@ -368,14 +455,14 @@ correction_factor_ged_approx <- function(nu, n_nodes = 200L) {
   }
   # Estimate sigy
   mu_log_sq_t <- psigamma(0.5, 0) - psigamma(nuh / 2, 0) + log(nuh)
-  if (p == 1L) {
-    sigy <- sqrt(exp(mean(log(y^2)) - mu_log_sq_t))
-  } else {
-    sigy <- sqrt(exp(mean(log(y^2 + del)) - mu_log_sq_t))
-  }
+  sigy <- sqrt(exp(mu - mu_log_sq_t))
   theta <- c(phi_reg, sigy, sv_reg, nuh)
   out <- list(mu = mu, phi = phi_reg, sigv = as.numeric(sv_reg),
               sigy = as.numeric(sigy), v = nuh, theta = theta,
+              sigeps = .sigeps_raw(se2),            # raw moment estimate
+              sigeps_nu = sqrt(var_log_sq_t),       # sigma_eps(nu-hat), carried by the model
+              mubar = mu_log_sq_t,                  # E[log z^2] at nu-hat
+              nu_boundary = nu_boundary, sigeps_method = "nu",
               y = as.numeric(y), J = J, p = as.integer(p), del = del,
               wDecay = wDecay, logNu = logNu,
               sigvMethod = sigvMethod, winsorize_eps = winsorize_eps,
@@ -399,40 +486,40 @@ correction_factor_ged_approx <- function(nu, n_nodes = 200L) {
   para_base <- svpCpp_nolev(as.numeric(y), p, J, del, wDecay)
   phi_reg <- as.numeric(para_base$phi)
   var_ly2 <- stats::var(as.numeric(ly2))
-  # Estimate sigma_eps^2
-  # winsorize_eps: 0 or FALSE = off; TRUE = use J; integer > 0 = use that as J_w
-  J_w <- 0L
-  if (is.logical(winsorize_eps)) {
-    if (winsorize_eps) J_w <- J
-  } else if (is.numeric(winsorize_eps) && winsorize_eps > 0) {
-    J_w <- as.integer(winsorize_eps)
-  }
-  if (J_w > 0L) {
-    # OLS winsorized estimator (SVHT Eq. 69)
-    rho_w_all <- as.numeric(stats::ARMAacf(ar = phi_reg, lag.max = J_w)[-1])
-    gam_all <- numeric(J_w)
-    for (k in seq_len(J_w)) {
-      gam_all[k] <- (1 / (N - 1)) * as.numeric(
-        t(ys[(k + 1):N, , drop = FALSE]) %*% ys[1:(N - k), , drop = FALSE])
-    }
-    gamma_w0_ols <- sum(gam_all * rho_w_all) / sum(rho_w_all^2)
-    se2 <- var_ly2 - gamma_w0_ols
-  } else {
-    # Single-lag estimator (SVHT Eq. 18)
-    rho_w1 <- as.numeric(stats::ARMAacf(ar = phi_reg, lag.max = 1)[2])
-    gam1 <- (1 / (N - 1)) * as.numeric(
-      t(ys[2:N, , drop = FALSE]) %*% ys[1:(N - 1), , drop = FALSE])
-    se2 <- as.numeric(var_ly2 - gam1 / rho_w1)
-  }
+  # Estimate sigma_eps^2 (distribution-free moment estimate; see .sigeps2_moment)
+  se2 <- .sigeps2_moment(ys, var_ly2, phi_reg, N, J, winsorize_eps)
   # Estimate nu: solve (2/nu)^2 * psigamma(1/nu, 1) = se2 (C++)
-  m1 <- sum(abs(ly2)) / N
-  m2 <- sqrt(sum((abs(ly2) - m1)^2) / N)
-  x0 <- m1 / m2
-  lower <- max(1e-6, x0 / 5)
-  upper <- x0 * 5
+  # GED nu root-finding bracket. The historical data-scale-DEPENDENT bracket
+  # (x0 = mean|ly2| / sd|ly2|, retained below for reference) made nu-hat
+  # non-scale-invariant: |log(y^2)| is not scale-invariant, so a rescaling
+  # y -> c*y shifts the bracket and Brent stops at a different point inside its
+  # tolerance ball (Delta nu-hat ~ 5e-9 under scaling), which propagates into
+  # the GMKF QML-LR statistic. The equation's root is scale-invariant (se2 is),
+  # so the FIXED [0.1, 20] bracket -- already the fallback interval inside
+  # find_nu_ged_cpp and matching the boundary warnings below -- gives
+  # bit-identical nu-hat under scaling and harmonizes GED with the fixed-bracket
+  # Student-t solver (.svp_t, bracket [2.01, 500]). See SVpHeavyTails
+  # lessons_learned L91 / SVpTest LAB_NOTES 2026-07-28. (Changed 2026-07-28.)
+  # m1 <- sum(abs(ly2)) / N
+  # m2 <- sqrt(sum((abs(ly2) - m1)^2) / N)
+  # x0 <- m1 / m2
+  # lower <- max(1e-6, x0 / 5)
+  # upper <- x0 * 5
+  lower <- 0.1
+  upper <- 20
   ged_nuh <- find_nu_ged_cpp(as.numeric(se2), lower, upper)
+  nu_boundary <- (ged_nuh >= upper) || (ged_nuh <= lower)
   if (ged_nuh >= 20) {
-    warning("Estimated GED nu at upper boundary (20); tails indistinguishable from Gaussian.")
+    warning("Estimated GED nu at upper boundary (20). The shape is not ",
+            "identified near this bound: nu in [20, Inf) spans a range of the ",
+            "matched moment (2/nu)^2*trigamma(1/nu) of width ~0.015, within ",
+            "sampling error, so read this as 'nu is large and indistinguishable ",
+            "from infinity', not as nu = 20. Substantively GED(20) implies ",
+            "near-uniform, bounded innovations that are THINNER-tailed than ",
+            "Gaussian (kurtosis ~1.82 vs 3; Gaussian is GED(2), mid-range) -- ",
+            "implausible for asset returns and usually a sign that the AR order, ",
+            "leverage specification or error family is misspecified. Consider ",
+            "comparing against errorType = \"Student-t\".")
   } else if (ged_nuh <= 0.1) {
     warning("Estimated GED nu at lower boundary (0.1); extremely heavy tails.")
   }
@@ -458,14 +545,14 @@ correction_factor_ged_approx <- function(nu, n_nodes = 200L) {
   # Estimate sigy
   mu_log_sq_ged <- (2 / ged_nuh) * psigamma(1 / ged_nuh, 0) +
     log(gamma(1 / ged_nuh)) - log(gamma(3 / ged_nuh))
-  if (p == 1L) {
-    sigy <- sqrt(exp(mean(log(y^2)) - mu_log_sq_ged))
-  } else {
-    sigy <- sqrt(exp(mean(log(y^2 + del)) - mu_log_sq_ged))
-  }
+  sigy <- sqrt(exp(mu - mu_log_sq_ged))
   theta <- c(phi_reg, sigy, sv_reg, ged_nuh)
   out <- list(mu = mu, phi = phi_reg, sigv = as.numeric(sv_reg),
               sigy = as.numeric(sigy), v = ged_nuh, theta = theta,
+              sigeps = .sigeps_raw(se2),            # raw moment estimate
+              sigeps_nu = sqrt(var_log_sq_ged),     # sigma_eps(nu-hat), carried by the model
+              mubar = mu_log_sq_ged,                # E[log z^2] at nu-hat
+              nu_boundary = nu_boundary, sigeps_method = "nu",
               y = as.numeric(y), J = J, p = as.integer(p), del = del,
               wDecay = wDecay,
               sigvMethod = sigvMethod, winsorize_eps = winsorize_eps,
@@ -671,10 +758,9 @@ correction_factor_ged_approx <- function(nu, n_nodes = 200L) {
 
 # MMC p-value for AR test
 .mmc_pval_ar <- function(theta, y, p_null, p_alt, j, N, s0, ini,
-                         del = 1e-10, wDecay = FALSE, Bartlett = FALSE,
+                         del = 0, wDecay = FALSE, Bartlett = FALSE,
                          sigvMethod = "factored",
                          errorType = "Gaussian",
-                         nu_fixed = NA_real_,
                          logNu = TRUE,
                          winsorize_eps = 0,
                          innovations = NULL) {
@@ -682,24 +768,29 @@ correction_factor_ged_approx <- function(nu, n_nodes = 200L) {
   phi_null <- theta[1:p_null]
   sigy_null <- theta[p_null + 1]
   sigv_null <- theta[p_null + 2]
+  # theta = (phi_1,...,phi_p_null, sigy, sigv) for Gaussian errors, with nu
+  # appended for Student-t and GED
+  nu_null <- if (errorType == "Gaussian") NA_real_ else theta[p_null + 3]
+  nu_ok <- switch(errorType, "Gaussian" = TRUE,
+                  "Student-t" = nu_null > 2, "GED" = nu_null > 0)
   stationary <- all(Mod(polyroot(c(1, -phi_null))) > 1)
-  if (!stationary || sigy_null <= 0 || sigv_null <= 0) {
+  if (!stationary || sigy_null <= 0 || sigv_null <= 0 || !nu_ok) {
     return(9999999999999)
   }
   betasim_null <- c(phi_null, sigy_null, sigv_null)
   sN <- .simnull_ar(betasim_null, p_null, p_alt, j, Tsize, N, ini,
                     del, wDecay, Bartlett, sigvMethod = sigvMethod,
-                    errorType = errorType, nu_fixed = nu_fixed,
+                    errorType = errorType, nu_sim = nu_null,
                     logNu = logNu, winsorize_eps = winsorize_eps,
                     innovations = innovations)
-  pval <- -((N + 1 - sum(s0 >= sN)) / (N + 1))
+  pval <- -((1 + sum(sN >= s0)) / (N + 1))
   return(pval)
 }
 
 # MMC p-value for leverage test (identity Amat)
 # S0 is kept fixed per Dufour (2006, eq 4.22)
 .mmc_pval_lev <- function(theta, y, j, N, s0, mdl_alt, rho_null, ini,
-                          Amat, rho_type, del = 1e-10, Bartlett = FALSE,
+                          Amat, rho_type, del = 0, Bartlett = FALSE,
                           wDecay = FALSE, trunc_lev = TRUE,
                           logNu = FALSE, sigvMethod = "factored",
                           winsorize_eps = 0,
@@ -715,14 +806,14 @@ correction_factor_ged_approx <- function(nu, n_nodes = 200L) {
                  Amat, rho_type, del, wDecay = wDecay,
                  trunc_lev = trunc_lev, sigvMethod = sigvMethod,
                  innovations = innovations)
-  pval <- -((N + 1 - sum(s0 >= sN)) / (N + 1))
+  pval <- -((1 + sum(sN >= s0)) / (N + 1))
   return(pval)
 }
 
 # MMC p-value for leverage test (Bartlett kernel Amat)
 # S0 is kept fixed per Dufour (2006, eq 4.22)
 .mmc_pval_lev_Amat <- function(theta, y, j, N, s0, mdl_alt, rho_null, ini, innovations = NULL,
-                               Amat = NULL, rho_type, del = 1e-10, Bartlett = TRUE,
+                               Amat = NULL, rho_type, del = 0, Bartlett = TRUE,
                                wDecay = FALSE, trunc_lev = TRUE,
                                logNu = FALSE, sigvMethod = "factored",
                                winsorize_eps = 0) {
@@ -737,7 +828,7 @@ correction_factor_ged_approx <- function(nu, n_nodes = 200L) {
                       rho_type, del, Bartlett, wDecay = wDecay,
                       trunc_lev = trunc_lev, sigvMethod = sigvMethod,
                       innovations = innovations)
-  pval <- -((N + 1 - sum(s0 >= sN)) / (N + 1))
+  pval <- -((1 + sum(sN >= s0)) / (N + 1))
   return(pval)
 }
 
@@ -745,7 +836,7 @@ correction_factor_ged_approx <- function(nu, n_nodes = 200L) {
 # theta = (phi_1,...,phi_p, sigy, sigv, nu) — nuisance under H0: rho = rho_null
 # S0 is kept fixed per Dufour (2006, eq 4.22)
 .mmc_pval_lev_t <- function(theta, y, j, N, s0, mdl_alt, rho_null, ini, innovations = NULL,
-                             Amat, rho_type, del = 1e-10, Bartlett = FALSE,
+                             Amat, rho_type, del = 0, Bartlett = FALSE,
                              wDecay = FALSE, trunc_lev = TRUE,
                              logNu = FALSE, sigvMethod = "factored",
                              winsorize_eps = FALSE) {
@@ -775,7 +866,7 @@ correction_factor_ged_approx <- function(nu, n_nodes = 200L) {
                           winsorize_eps = winsorize_eps,
                           innovations = innovations)
   }
-  pval <- -((N + 1 - sum(s0 >= sN)) / (N + 1))
+  pval <- -((1 + sum(sN >= s0)) / (N + 1))
   return(pval)
 }
 
@@ -783,7 +874,7 @@ correction_factor_ged_approx <- function(nu, n_nodes = 200L) {
 # theta = (phi_1,...,phi_p, sigy, sigv, nu) — nuisance under H0: rho = rho_null
 # S0 is kept fixed per Dufour (2006, eq 4.22)
 .mmc_pval_lev_ged <- function(theta, y, j, N, s0, mdl_alt, rho_null, ini, innovations = NULL,
-                               Amat, rho_type, del = 1e-10, Bartlett = FALSE,
+                               Amat, rho_type, del = 0, Bartlett = FALSE,
                                wDecay = FALSE, trunc_lev = TRUE,
                                sigvMethod = "factored",
                                winsorize_eps = FALSE) {
@@ -813,14 +904,14 @@ correction_factor_ged_approx <- function(nu, n_nodes = 200L) {
                             winsorize_eps = winsorize_eps,
                             innovations = innovations)
   }
-  pval <- -((N + 1 - sum(s0 >= sN)) / (N + 1))
+  pval <- -((1 + sum(sN >= s0)) / (N + 1))
   return(pval)
 }
 
 # MMC p-value for Student-t (returns negative for minimization)
 # S0 is kept fixed per Dufour (2006, eq 4.22)
 .mmc_pval_t <- function(theta, y, j, N, s0, mdl_alt, nu_null, ini,
-                        Amat, WAmat = FALSE, del = 1e-10, Bartlett = TRUE,
+                        Amat, WAmat = FALSE, del = 0, Bartlett = TRUE,
                         logNu = TRUE, wDecay = FALSE,
                         sigvMethod = "factored", winsorize_eps = 0,
                         direction = "two-sided",
@@ -839,7 +930,7 @@ correction_factor_ged_approx <- function(nu, n_nodes = 200L) {
                    direction = direction,
                    innovations = innovations)
   if (direction == "two-sided") {
-    pval <- -((N + 1 - sum(s0 >= sN)) / (N + 1))
+    pval <- -((1 + sum(sN >= s0)) / (N + 1))
   } else {
     S_obs <- .signed_root(s0, mdl_alt$v, nu_null)
     pval <- -.pvalue_directional(S_obs, sN, direction)
@@ -850,7 +941,7 @@ correction_factor_ged_approx <- function(nu, n_nodes = 200L) {
 # MMC p-value for GED (returns negative for minimization)
 # S0 is kept fixed per Dufour (2006, eq 4.22)
 .mmc_pval_ged <- function(theta, y, j, N, s0, mdl_alt, nu_null, ini,
-                          Amat, WAmat = FALSE, del = 1e-10, Bartlett = TRUE,
+                          Amat, WAmat = FALSE, del = 0, Bartlett = TRUE,
                           wDecay = FALSE, sigvMethod = "factored",
                           winsorize_eps = 0,
                           innovations = NULL,
@@ -869,7 +960,7 @@ correction_factor_ged_approx <- function(nu, n_nodes = 200L) {
                      direction = direction,
                      innovations = innovations)
   if (direction == "two-sided") {
-    pval <- -((N + 1 - sum(s0 >= sN)) / (N + 1))
+    pval <- -((1 + sum(sN >= s0)) / (N + 1))
   } else {
     S_obs <- .signed_root(s0, mdl_alt$v, nu_null)
     pval <- -.pvalue_directional(S_obs, sN, direction)
@@ -916,69 +1007,103 @@ correction_factor_ged_approx <- function(nu, n_nodes = 200L) {
 
 # Generic MMC optimizer dispatch
 .run_mmc_optimizer <- function(method, theta_0, fn, lower, upper,
-                               threshold, maxit, ...) {
+                               threshold, maxit, ..., silence = FALSE) {
+  if (!method %in% c("GenSA", "pso"))
+    stop("method must be 'pso' or 'GenSA'.")
+  if (!is.logical(silence) || length(silence) != 1L || is.na(silence))
+    stop("'silence' must be TRUE or FALSE.", call. = FALSE)
+  if (!requireNamespace(method, quietly = TRUE))
+    stop("Package '", method, "' required. Install it or use method='",
+         setdiff(c("pso", "GenSA"), method), "'.")
+  if (is.null(maxit)) maxit <- 100
+  # Coordinates with a zero half-width (sigma_y by default) are held at their
+  # estimate and left out of the search: GenSA rejects lower == upper, and
+  # they only add a dimension the p-value cannot move along.
+  free <- upper > lower
+  theta_full <- theta_0
+  fn_free <- function(th, ...) {
+    theta_full[free] <- th
+    fn(theta_full, ...)
+  }
+  if (!any(free)) {
+    out <- list(par = theta_full, value = fn(theta_full, ...))
+    return(out)
+  }
   if (method == "GenSA") {
-    if (!requireNamespace("GenSA", quietly = TRUE)) {
-      stop("Package 'GenSA' required. Install it or use method='pso'.")
-    }
-    if (is.null(maxit)) maxit <- 100
-    out <- GenSA::GenSA(theta_0, fn, lower = lower, upper = upper,
+    out <- GenSA::GenSA(theta_0[free], fn_free,
+                        lower = lower[free], upper = upper[free],
                         control = list(threshold.stop = -threshold,
-                                       max.call = maxit, verbose = TRUE),
-                        ...)
-  } else if (method == "pso") {
-    if (!requireNamespace("pso", quietly = TRUE)) {
-      stop("Package 'pso' required. Install it or use method='GenSA'.")
-    }
-    if (is.null(maxit)) maxit <- 100
-    out <- pso::psoptim(theta_0, fn, lower = lower, upper = upper,
-                        control = list(abstol = -threshold,
-                                       maxf = maxit, trace = 1,
-                                       REPORT = 1, trace.stats = TRUE),
+                                       max.call = maxit,
+                                       verbose = !silence),
                         ...)
   } else {
-    stop("method must be 'pso' or 'GenSA'.")
+    out <- pso::psoptim(theta_0[free], fn_free,
+                        lower = lower[free], upper = upper[free],
+                        control = list(abstol = -threshold,
+                                       maxf = maxit,
+                                       trace = as.integer(!silence),
+                                       REPORT = 1, trace.stats = !silence),
+                        ...)
   }
+  theta_full[free] <- out$par
+  out$par <- theta_full
   return(out)
 }
 
 # --- GMM moment functions ---
 
-# Pseudo-inverse via SVD
-.pinv <- function(A, tol = .Machine$double.eps^0.5) {
-  s <- svd(A)
+# Inverse of a (HAC) covariance matrix for use as a GMM weighting matrix.
+# The matrix is scaled to unit diagonal before the SVD and unscaled after, so
+# the result does not depend on the units of the individual moments. For a
+# nonsingular matrix this is the ordinary inverse. Directions that are zero at
+# machine precision (singular value <= n * eps times the largest, in the scaled
+# matrix) are dropped with a warning; the result is then a generalised inverse
+# that is invariant to rescaling the moments (not the Moore-Penrose inverse).
+.pinv <- function(A, tol = nrow(A) * .Machine$double.eps) {
+  if (!is.matrix(A) || nrow(A) != ncol(A))
+    stop("'.pinv' needs a square matrix.", call. = FALSE)
+  n <- nrow(A)
+  dg <- diag(A)
+  D <- rep(1, n)
+  ok <- is.finite(dg) & dg > 0
+  D[ok] <- 1 / sqrt(dg[ok])
+  s <- svd(D * A * rep(D, each = n))
   d <- s$d
-  d[d > tol] <- 1 / d[d > tol]
-  d[d <= tol] <- 0
-  s$v %*% diag(d, nrow = length(d)) %*% t(s$u)
+  keep <- d > tol * max(d)
+  if (!all(keep))
+    warning("The weighting matrix is numerically singular: ", sum(!keep),
+            " direction(s) dropped.", call. = FALSE)
+  d[keep] <- 1 / d[keep]
+  d[!keep] <- 0
+  D * (s$v %*% (d * t(s$u))) * rep(D, each = n)
 }
 
 #' @keywords internal
-LRT_moment_lev_svp <- function(y, mdl_out, Amat, rho_type, del = 1e-10) {
+LRT_moment_lev_svp <- function(y, mdl_out, Amat, rho_type, del = 0) {
   LRT_moment_lev_svp_cpp(as.numeric(y), mdl_out, Amat, rho_type, del)
 }
 
 #' @keywords internal
-LRT_moment_lev_svp_Amat <- function(y, mdl_out, rho_type, del = 1e-10,
+LRT_moment_lev_svp_Amat <- function(y, mdl_out, rho_type, del = 0,
                                      Bartlett = TRUE) {
   LRT_moment_lev_svp_Amat_cpp(as.numeric(y), mdl_out, rho_type, del,
                                 Bartlett, pinv_fn = .pinv)
 }
 
 #' @keywords internal
-LRT_moment_ar_Amat <- function(y, mdl_out, del = 1e-10, Bartlett = TRUE) {
+LRT_moment_ar_Amat <- function(y, mdl_out, del = 0, Bartlett = TRUE) {
   LRT_moment_ar_Amat_cpp(as.numeric(y), mdl_out, del, Bartlett, pinv_fn = .pinv)
 }
 
 #' @keywords internal
-LRT_moment_t <- function(y, mdl_out, Amat, WAmat = FALSE, del = 1e-10,
+LRT_moment_t <- function(y, mdl_out, Amat, WAmat = FALSE, del = 0,
                          Bartlett = TRUE) {
   LRT_moment_t_cpp(as.numeric(y), mdl_out, Amat, WAmat, del, Bartlett,
                     pinv_fn = .pinv)
 }
 
 #' @keywords internal
-LRT_moment_ged <- function(y, mdl_out, Amat, WAmat = FALSE, del = 1e-10,
+LRT_moment_ged <- function(y, mdl_out, Amat, WAmat = FALSE, del = 0,
                            Bartlett = TRUE) {
   LRT_moment_ged_cpp(as.numeric(y), mdl_out, Amat, WAmat, del, Bartlett,
                       pinv_fn = .pinv)
@@ -991,13 +1116,13 @@ LRT_moment_ged <- function(y, mdl_out, Amat, WAmat = FALSE, del = 1e-10,
 
 #' GMM moments for SVL(p)-Student-t with fixed A matrix (p+4 conditions)
 #' @keywords internal
-LRT_moment_lev_t <- function(y, mdl_out, Amat, rho_type, del = 1e-10) {
+LRT_moment_lev_t <- function(y, mdl_out, Amat, rho_type, del = 0) {
   LRT_moment_lev_t_cpp(as.numeric(y), mdl_out, Amat, rho_type, del)
 }
 
 #' GMM moments for SVL(p)-Student-t with HAC weighting (p+4 conditions)
 #' @keywords internal
-LRT_moment_lev_t_Amat <- function(y, mdl_out, rho_type, del = 1e-10,
+LRT_moment_lev_t_Amat <- function(y, mdl_out, rho_type, del = 0,
                                    Bartlett = TRUE) {
   LRT_moment_lev_t_Amat_cpp(as.numeric(y), mdl_out, rho_type, del,
                               Bartlett, pinv_fn = .pinv)
@@ -1006,7 +1131,7 @@ LRT_moment_lev_t_Amat <- function(y, mdl_out, rho_type, del = 1e-10,
 #' GMM moments for SVL(p)-GED with fixed A matrix (p+4 conditions)
 #' Uses exact GED leverage moment.
 #' @keywords internal
-LRT_moment_lev_ged <- function(y, mdl_out, Amat, rho_type, del = 1e-10) {
+LRT_moment_lev_ged <- function(y, mdl_out, Amat, rho_type, del = 0) {
   gh <- .get_gh(200L)
   LRT_moment_lev_ged_cpp(as.numeric(y), mdl_out, Amat, rho_type, del,
                           gh_nodes = gh$nodes, gh_weights = gh$weights)
@@ -1014,7 +1139,7 @@ LRT_moment_lev_ged <- function(y, mdl_out, Amat, rho_type, del = 1e-10) {
 
 #' GMM moments for SVL(p)-GED with HAC weighting (p+4 conditions)
 #' @keywords internal
-LRT_moment_lev_ged_Amat <- function(y, mdl_out, rho_type, del = 1e-10,
+LRT_moment_lev_ged_Amat <- function(y, mdl_out, rho_type, del = 0,
                                      Bartlett = TRUE) {
   gh <- .get_gh(200L)
   LRT_moment_lev_ged_Amat_cpp(as.numeric(y), mdl_out, rho_type, del,
@@ -1030,10 +1155,10 @@ LRT_moment_lev_ged_Amat <- function(y, mdl_out, rho_type, del = 1e-10,
 
 # Simulate null distribution for AR test
 .simnull_ar <- function(betasim_null, p_null, p_alt, j, Tsize, N, ini,
-                        del = 1e-10, wDecay = FALSE, Bartlett = FALSE,
+                        del = 0, wDecay = FALSE, Bartlett = FALSE,
                         sigvMethod = "factored",
                         errorType = "Gaussian",
-                        nu_fixed = NA_real_,
+                        nu_sim = NA_real_,
                         logNu = TRUE,
                         winsorize_eps = 0,
                         innovations = NULL) {
@@ -1050,30 +1175,61 @@ LRT_moment_lev_ged_Amat <- function(y, mdl_out, rho_type, del = 1e-10,
       eps = if (errorType == "Gaussian") {
         matrix(rnorm(n_total * N_draw), nrow = n_total, ncol = N_draw)
       } else if (errorType == "Student-t") {
-        matrix(rt(n_total * N_draw, df = nu_fixed), nrow = n_total, ncol = N_draw)
+        matrix(rt(n_total * N_draw, df = nu_sim), nrow = n_total, ncol = N_draw)
       } else {  # GED
-        matrix(rged_cpp(n_total * N_draw, 0, 1, nu_fixed), nrow = n_total, ncol = N_draw)
+        matrix(rged_cpp(n_total * N_draw, 0, 1, nu_sim), nrow = n_total, ncol = N_draw)
       }
     )
   }
+  # The innovations come in one of two forms.
+  #   (eta, eps): eps is already drawn from the error distribution. Used by
+  #     lmc_ar, and by mmc_ar for Gaussian errors.
+  #   (zeta, aux[, U_chi2]): standard normal (and uniform) draws from which the
+  #     errors are built at nu_sim. Used by mmc_ar for Student-t and GED errors,
+  #     where nu is searched over and the same draws must serve every nu.
+  nu_free <- !is.null(innovations$zeta)
 
   # Helper closures for distribution-specific simulation, fitting, and stat computation
-  sim_one <- function(eta_vec, eps_vec) {
-    if (errorType == "Gaussian") {
+  sim_one <- function(d) {
+    if (nu_free && errorType == "Student-t") {
+      sim_from_innov_t_lev_cpp(phi = phi_sim, sigma_y = sigy_sim,
+                               sigma_v = sigv_sim, nu = nu_sim, rho = 0,
+                               zeta_vec = d$zeta, aux_vec = d$aux,
+                               U_chi2_vec = d$U_chi2,
+                               p = p_null, T_out = Tsize, burnin = ini)
+    } else if (nu_free) {  # GED
+      sim_from_innov_ged_lev_cpp(phi = phi_sim, sigma_y = sigy_sim,
+                                 sigma_v = sigv_sim, nu = nu_sim, rho = 0,
+                                 zeta_vec = d$zeta, aux_vec = d$aux,
+                                 p = p_null, T_out = Tsize, burnin = ini)
+    } else if (errorType == "Gaussian") {
       sim_from_innov_gaussian_cpp(phi = phi_sim, sigma_y = sigy_sim,
                                   sigma_v = sigv_sim,
-                                  eta_vec = eta_vec, eps_vec = eps_vec,
+                                  eta_vec = d$eta, eps_vec = d$eps,
                                   p = p_null, T_out = Tsize, burnin = ini)
     } else if (errorType == "Student-t") {
       sim_from_innov_t_cpp(phi = phi_sim, sigma_y = sigy_sim,
                            sigma_v = sigv_sim,
-                           eta_vec = eta_vec, eps_vec = eps_vec,
+                           eta_vec = d$eta, eps_vec = d$eps,
                            p = p_null, T_out = Tsize, burnin = ini)
     } else {
       sim_from_innov_ged_cpp(phi = phi_sim, sigma_y = sigy_sim,
                              sigma_v = sigv_sim,
-                             eta_vec = eta_vec, eps_vec = eps_vec,
+                             eta_vec = d$eta, eps_vec = d$eps,
                              p = p_null, T_out = Tsize, burnin = ini)
+    }
+  }
+  # One fresh set of draws, in the same form as `innovations`
+  draw_one <- function() {
+    if (nu_free) {
+      d <- list(zeta = rnorm(n_total), aux = rnorm(n_total))
+      if (errorType == "Student-t") d$U_chi2 <- runif(n_total)
+      d
+    } else {
+      list(eta = rnorm(n_total),
+           eps = if (errorType == "Gaussian") rnorm(n_total)
+                 else if (errorType == "Student-t") rt(n_total, df = nu_sim)
+                 else rged_cpp(n_total, 0, 1, nu_sim))
     }
   }
   fit_one <- function(u, p_use) {
@@ -1108,31 +1264,12 @@ LRT_moment_lev_ged_Amat <- function(y, mdl_out, rho_type, del = 1e-10,
   sN <- numeric(N)
   xn <- 1
   b <- 1
-  while (xn <= N && b <= ncol(innovations$eta)) {
-    u <- as.numeric(sim_one(innovations$eta[, b], innovations$eps[, b]))
-    mdl_alt_tmp <- tryCatch(fit_one(u, p_alt), error = function(e) NULL)
-    b <- b + 1
-    if (is.null(mdl_alt_tmp) || isTRUE(mdl_alt_tmp$nonstationary_ind)) next
-    if (isTRUE(Bartlett)) {
-      mdl_null_tmp <- tryCatch(fit_one(u, p_null), error = function(e) NULL)
-      if (is.null(mdl_null_tmp) || isTRUE(mdl_null_tmp$nonstationary_ind)) next
-      stat <- tryCatch(stat_bartlett(u, mdl_null_tmp, mdl_alt_tmp),
-                       error = function(e) NA_real_)
-      if (is.na(stat)) next
-      sN[xn] <- max(stat, 1e-10)
-    } else {
-      phi_extra <- mdl_alt_tmp$phi[(p_null + 1):p_alt]
-      sN[xn] <- Tsize * sum(phi_extra^2)
-    }
-    xn <- xn + 1
-  }
-  # Fallback: draw fresh innovations if pre-drawn pool exhausted
+  n_pool <- ncol(innovations[[1]])
+  # Pre-drawn pool first; fresh draws only if the pool is exhausted
   while (xn <= N) {
-    eta_extra <- rnorm(n_total)
-    eps_extra <- if (errorType == "Gaussian") rnorm(n_total)
-                 else if (errorType == "Student-t") rt(n_total, df = nu_fixed)
-                 else rged_cpp(n_total, 0, 1, nu_fixed)
-    u <- as.numeric(sim_one(eta_extra, eps_extra))
+    d <- if (b <= n_pool) lapply(innovations, function(m) m[, b]) else draw_one()
+    b <- b + 1
+    u <- as.numeric(sim_one(d))
     mdl_alt_tmp <- tryCatch(fit_one(u, p_alt), error = function(e) NULL)
     if (is.null(mdl_alt_tmp) || isTRUE(mdl_alt_tmp$nonstationary_ind)) next
     if (isTRUE(Bartlett)) {
@@ -1141,7 +1278,8 @@ LRT_moment_lev_ged_Amat <- function(y, mdl_out, rho_type, del = 1e-10,
       stat <- tryCatch(stat_bartlett(u, mdl_null_tmp, mdl_alt_tmp),
                        error = function(e) NA_real_)
       if (is.na(stat)) next
-      sN[xn] <- max(stat, 1e-10)
+      # Not capped -- see lmc_ar.
+      sN[xn] <- stat
     } else {
       phi_extra <- mdl_alt_tmp$phi[(p_null + 1):p_alt]
       sN[xn] <- Tsize * sum(phi_extra^2)
@@ -1154,7 +1292,7 @@ LRT_moment_lev_ged_Amat <- function(y, mdl_out, rho_type, del = 1e-10,
 
 # Simulate null distribution for leverage test (identity Amat)
 .simnull <- function(betasim_null, rho_null, p, j, Tsize, N, ini,
-                     Amat, rho_type, del = 1e-10,
+                     Amat, rho_type, del = 0,
                      wDecay = FALSE, trunc_lev = TRUE,
                      sigvMethod = "factored",
                      innovations = NULL) {
@@ -1232,7 +1370,7 @@ LRT_moment_lev_ged_Amat <- function(y, mdl_out, rho_type, del = 1e-10,
 
 # Simulate null distribution for leverage test (Bartlett kernel Amat)
 .simnull_Amat <- function(betasim_null, rho_null, p, j, Tsize, N, ini,
-                          rho_type, del = 1e-10, Bartlett = TRUE,
+                          rho_type, del = 0, Bartlett = TRUE,
                           wDecay = FALSE, trunc_lev = TRUE,
                           sigvMethod = "factored",
                           innovations = NULL) {
@@ -1323,7 +1461,7 @@ LRT_moment_lev_ged_Amat <- function(y, mdl_out, rho_type, del = 1e-10,
 }
 
 .simnull_t <- function(betasim_null, nu_null, j, Tsize, N, ini,
-                       Amat, del = 1e-10, WAmat = FALSE,
+                       Amat, del = 0, WAmat = FALSE,
                        Bartlett = TRUE, logNu = TRUE,
                        wDecay = FALSE, sigvMethod = "factored",
                        winsorize_eps = 0,
@@ -1419,7 +1557,7 @@ LRT_moment_lev_ged_Amat <- function(y, mdl_out, rho_type, del = 1e-10,
 
 # Simulate null distribution for GED test
 .simnull_ged <- function(betasim_null, nu_null, j, Tsize, N, ini,
-                         Amat, del = 1e-10, WAmat = FALSE,
+                         Amat, del = 0, WAmat = FALSE,
                          Bartlett = TRUE, wDecay = FALSE,
                          sigvMethod = "factored", winsorize_eps = 0,
                          direction = "two-sided",
@@ -1519,7 +1657,7 @@ LRT_moment_lev_ged_Amat <- function(y, mdl_out, rho_type, del = 1e-10,
 # =========================================================================== #
 
 .simnull_lev_t <- function(betasim_null, rho_null, p, j, Tsize, N, ini,
-                            Amat, rho_type, del = 1e-10,
+                            Amat, rho_type, del = 0,
                             wDecay = FALSE, trunc_lev = TRUE,
                             logNu = FALSE, sigvMethod = "factored",
                             winsorize_eps = FALSE,
@@ -1583,7 +1721,7 @@ LRT_moment_lev_ged_Amat <- function(y, mdl_out, rho_type, del = 1e-10,
 }
 
 .simnull_lev_t_Amat <- function(betasim_null, rho_null, p, j, Tsize, N, ini,
-                                 rho_type, del = 1e-10, Bartlett = TRUE,
+                                 rho_type, del = 0, Bartlett = TRUE,
                                  wDecay = FALSE, trunc_lev = TRUE,
                                  logNu = FALSE, sigvMethod = "factored",
                                  winsorize_eps = FALSE,
@@ -1646,7 +1784,7 @@ LRT_moment_lev_ged_Amat <- function(y, mdl_out, rho_type, del = 1e-10,
 }
 
 .simnull_lev_ged <- function(betasim_null, rho_null, p, j, Tsize, N, ini,
-                              Amat, rho_type, del = 1e-10,
+                              Amat, rho_type, del = 0,
                               wDecay = FALSE, trunc_lev = TRUE,
                               sigvMethod = "factored", winsorize_eps = FALSE,
                               innovations = NULL) {
@@ -1707,7 +1845,7 @@ LRT_moment_lev_ged_Amat <- function(y, mdl_out, rho_type, del = 1e-10,
 }
 
 .simnull_lev_ged_Amat <- function(betasim_null, rho_null, p, j, Tsize, N, ini,
-                                   rho_type, del = 1e-10, Bartlett = TRUE,
+                                   rho_type, del = 0, Bartlett = TRUE,
                                    wDecay = FALSE, trunc_lev = TRUE,
                                    sigvMethod = "factored", winsorize_eps = FALSE,
                                    innovations = NULL) {

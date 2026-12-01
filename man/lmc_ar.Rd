@@ -11,7 +11,7 @@ lmc_ar(
   J = 10,
   N = 99,
   burnin = 500,
-  del = 1e-10,
+  del = 0,
   wDecay = FALSE,
   Bartlett = FALSE,
   Amat = NULL,
@@ -34,23 +34,26 @@ lmc_ar(
 
 \item{burnin}{Integer. Burn-in for simulation. Default 500.}
 
-\item{del}{Numeric. Small constant for log transformation. Default \code{1e-10}.}
+\item{del}{Non-negative offset in \eqn{\log(y_t^2 + \delta)}. Default
+\code{0}; see \code{\link{svp}}.}
 
 \item{wDecay}{Logical. Use decaying weights. Default \code{FALSE}.}
 
-\item{Bartlett}{Logical. If \code{TRUE}, use Bartlett kernel HAC weighting
-matrix for a GMM-LRT-type test statistic. If \code{FALSE} (default), use
-the sum of squared extra AR coefficients.}
+\item{Bartlett}{Logical. \code{TRUE} is equivalent to
+\code{Amat = "Weighted"}. Default \code{FALSE}. See \code{Amat} and
+Details.}
 
-\item{Amat}{Weighting matrix specification. \code{NULL} (default) for identity
-weighting, or \code{"Weighted"} for data-driven HAC. Takes precedence over
-\code{Bartlett}. User-supplied matrices are not supported for AR order tests.}
+\item{Amat}{Selects the test statistic. \code{NULL} (default) gives the
+Wald-type statistic based on the extra AR coefficients; \code{"Weighted"}
+gives the LR-type statistic with a Bartlett kernel HAC weighting matrix.
+See Details. Takes precedence over \code{Bartlett}. User-supplied
+matrices are not supported for AR order tests.}
 
 \item{errorType}{Character. Error distribution of the return innovations:
 \code{"Gaussian"} (default), \code{"Student-t"}, or \code{"GED"}. Heavy-tail
 options reuse the same moment-based GMM-LRT machinery as \code{lmc_t}/
-\code{lmc_ged}; \eqn{\nu} is held at the null MLE during the simulation
-(it is not a varied nuisance for the AR-order test).}
+\code{lmc_ged}. See Details for how \eqn{\nu} is treated in the
+simulation.}
 
 \item{sigvMethod}{Character. Method for \eqn{\sigma_v} estimation:
 \code{"factored"} (default), \code{"hybrid"}, or \code{"direct"}.}
@@ -64,7 +67,7 @@ only). Default \code{TRUE}.}
 \value{
 An object of class \code{"svp_test"}, a list containing:
 \describe{
-  \item{s0}{Test statistic from observed data (capped at 1e-10 if negative).}
+  \item{s0}{Test statistic from observed data.}
   \item{sN}{Simulated null distribution (vector of length N).}
   \item{pval}{Monte Carlo p-value.}
   \item{test_type}{Character string identifying the test.}
@@ -80,18 +83,32 @@ Performs a Local Monte Carlo (LMC) test of the null hypothesis
 model is sufficient against an SV(\eqn{p}) alternative).
 }
 \details{
-When \code{Bartlett = FALSE} (default), the test statistic is
-\eqn{T \sum_{j=p_0+1}^{p} \hat\phi_j^2}, i.e., the sum of squared extra
-AR coefficients scaled by sample size.
+Two test statistics are available.
 
-When \code{Bartlett = TRUE}, the test statistic is based on the GMM-LRT
-approach with a Bartlett kernel HAC weighting matrix:
+By default (\code{Amat = NULL} and \code{Bartlett = FALSE}), the statistic
+is Wald-type: \eqn{S = T \sum_{j=p_0+1}^{p} \hat\phi_j^2}, the sum of
+squared extra AR coefficients from the fit under the alternative, scaled
+by the sample size. The coefficients are not weighted by an estimate of
+their covariance matrix. This statistic is non-negative.
+
+With \code{Amat = "Weighted"} (or, equivalently, \code{Bartlett = TRUE}),
+the statistic is LR-type:
 \eqn{S = T \times (M_{H_0} - M_{H_1})}, where \eqn{M} denotes the
-GMM criterion evaluated at the null and alternative estimates. Both the
-observed and simulated test statistics are capped at \code{1e-10} when
-negative; a negative observed statistic raises a warning (it indicates strong
-evidence in favour of the null, since the alternative does not improve the
-GMM criterion).
+GMM criterion evaluated at the null and alternative estimates, each with
+its own Bartlett kernel HAC weighting matrix. Because the
+criteria are moment-based rather than maximized likelihoods, the statistic
+may be negative; this indicates evidence in favour of the null, and raises
+a warning.
+
+In both cases the p-value is obtained by Monte Carlo simulation under the
+null.
+
+The null distribution is simulated without leverage. The moment conditions
+do not involve the leverage parameter in population (the autocovariances
+of \eqn{\log y_t^2} at lags \eqn{k \ge 1} do not depend on it); in finite
+samples this is an approximation. For Student-t and GED errors,
+\code{lmc_ar} simulates at the null estimate of the shape parameter
+\eqn{\nu}, and \code{mmc_ar} searches over \eqn{\nu}.
 }
 \examples{
 \donttest{

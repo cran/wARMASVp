@@ -3,6 +3,9 @@
 // Authors: Nazmul Ahsan, Jean-Marie Dufour, Gabriel Rodriguez Rondon
 // ============================================================================ //
 #include <RcppArmadillo.h>
+
+// -E[log z^2] for z ~ N(0,1): -(digamma(1/2) + log(2))
+static const double NEG_LOG_CHI2_MEAN = 1.2703628454614782;
 // [[Rcpp::depends(RcppArmadillo)]]
 using namespace Rcpp;
 
@@ -147,7 +150,7 @@ static arma::mat build_mk_t(const arma::vec& phi, const arma::mat& gamk_t, int p
 // [[Rcpp::export]]
 double LRT_moment_lev_svp_cpp(arma::vec y, Rcpp::List mdl_out,
                                 arma::mat Amat, std::string rho_type,
-                                double del = 1e-10) {
+                                double del = 0) {
   arma::vec ly2 = arma::log(arma::square(y) + del);
   double mu = arma::mean(ly2);
   arma::vec ys = ly2 - mu;
@@ -168,7 +171,7 @@ double LRT_moment_lev_svp_cpp(arma::vec y, Rcpp::List mdl_out,
   double EH = compute_EH(y, rho_type);
 
   // Moment vector
-  double m1 = mu + 1.2704 - std::log(sigy * sigy);
+  double m1 = mu + NEG_LOG_CHI2_MEAN - std::log(sigy * sigy);
   double m2 = gam0 + gamk_all(1) - (M_PI * M_PI / 2.0) -
     (1.0 / (1.0 - phi(0))) * (gamtmp + sigv * sigv);
   arma::vec mk = build_mk(phi, gamk_all, p);
@@ -188,7 +191,7 @@ double LRT_moment_lev_svp_cpp(arma::vec y, Rcpp::List mdl_out,
 // [[Rcpp::export]]
 double LRT_moment_lev_t_cpp(arma::vec y, Rcpp::List mdl_out,
                              arma::mat Amat, std::string rho_type,
-                             double del = 1e-10) {
+                             double del = 0) {
   arma::vec ly2 = arma::log(arma::square(y) + del);
   double mu = arma::mean(ly2);
   arma::vec ys = ly2 - mu;
@@ -300,7 +303,7 @@ double LRT_moment_lev_ged_cpp(arma::vec y, Rcpp::List mdl_out,
 // [[Rcpp::export]]
 double LRT_moment_t_cpp(arma::vec y, Rcpp::List mdl_out,
                          arma::mat Amat, bool WAmat = false,
-                         double del = 1e-10, bool Bartlett = true,
+                         double del = 0, bool Bartlett = true,
                          Rcpp::Nullable<Rcpp::Function> pinv_fn = R_NilValue) {
   int Tsize = y.n_elem;
   arma::vec ly2 = arma::log(arma::square(y) + del);
@@ -373,7 +376,7 @@ double LRT_moment_t_cpp(arma::vec y, Rcpp::List mdl_out,
 // [[Rcpp::export]]
 double LRT_moment_ged_cpp(arma::vec y, Rcpp::List mdl_out,
                            arma::mat Amat, bool WAmat = false,
-                           double del = 1e-10, bool Bartlett = true,
+                           double del = 0, bool Bartlett = true,
                            Rcpp::Nullable<Rcpp::Function> pinv_fn = R_NilValue) {
   int Tsize = y.n_elem;
   arma::vec ly2 = arma::log(arma::square(y) + del);
@@ -445,7 +448,7 @@ double LRT_moment_ged_cpp(arma::vec y, Rcpp::List mdl_out,
 // [[Rcpp::export]]
 double LRT_moment_lev_svp_Amat_cpp(arma::vec y, Rcpp::List mdl_out,
                                      std::string rho_type,
-                                     double del = 1e-10, bool Bartlett = true,
+                                     double del = 0, bool Bartlett = true,
                                      Rcpp::Nullable<Rcpp::Function> pinv_fn = R_NilValue) {
   int Tsize = y.n_elem;
   arma::vec ly2 = arma::log(arma::square(y) + del);
@@ -496,7 +499,7 @@ double LRT_moment_lev_svp_Amat_cpp(arma::vec y, Rcpp::List mdl_out,
   }
 
   // Aggregated moments
-  double m1 = mu + 1.2704 - std::log(sigy * sigy);
+  double m1 = mu + NEG_LOG_CHI2_MEAN - std::log(sigy * sigy);
   double m2 = gam0 + gamk_all(1) - (M_PI * M_PI / 2.0) -
     (1.0 / (1.0 - phi(0))) * (gamtmp + sigv * sigv);
   arma::vec mk = build_mk(phi, gamk_all, p);
@@ -504,7 +507,7 @@ double LRT_moment_lev_svp_Amat_cpp(arma::vec y, Rcpp::List mdl_out,
     (sigv * sigy * sigy) * std::exp(-0.25 * gammatilde);
 
   // Per-obs scores
-  g_t.col(0) = ly2 + 1.2704 - std::log(sigy * sigy);
+  g_t.col(0) = ly2 + NEG_LOG_CHI2_MEAN - std::log(sigy * sigy);
   g_t.col(1) = gam0_t + gamk_t.col(0) - (M_PI * M_PI / 2.0) -
     (1.0 / (1.0 - phi(0))) * (gamtmp_t + sigv * sigv);
 
@@ -537,7 +540,7 @@ double LRT_moment_lev_svp_Amat_cpp(arma::vec y, Rcpp::List mdl_out,
 
 // [[Rcpp::export]]
 double LRT_moment_ar_Amat_cpp(arma::vec y, Rcpp::List mdl_out,
-                                double del = 1e-10, bool Bartlett = true,
+                                double del = 0, bool Bartlett = true,
                                 Rcpp::Nullable<Rcpp::Function> pinv_fn = R_NilValue) {
   int Tsize = y.n_elem;
   arma::vec ly2 = arma::log(arma::square(y) + del);
@@ -557,13 +560,13 @@ double LRT_moment_ar_Amat_cpp(arma::vec y, Rcpp::List mdl_out,
   arma::vec gam0_t = ys % ys;
   arma::vec gamtmp_t = compute_gamtmp_t(phi, gamk_t, p);
 
-  double m1 = mu + 1.2704 - std::log(sigy * sigy);
+  double m1 = mu + NEG_LOG_CHI2_MEAN - std::log(sigy * sigy);
   double m2 = gam0 + gamk_all(1) - (M_PI * M_PI / 2.0) -
     (1.0 / (1.0 - phi(0))) * (gamtmp + sigv * sigv);
   arma::vec mk = build_mk(phi, gamk_all, p);
 
   arma::mat g_t(Tsize, n_mom, arma::fill::zeros);
-  g_t.col(0) = ly2 + 1.2704 - std::log(sigy * sigy);
+  g_t.col(0) = ly2 + NEG_LOG_CHI2_MEAN - std::log(sigy * sigy);
   g_t.col(1) = gam0_t + gamk_t.col(0) - (M_PI * M_PI / 2.0) -
     (1.0 / (1.0 - phi(0))) * (gamtmp_t + sigv * sigv);
 
@@ -587,7 +590,7 @@ double LRT_moment_ar_Amat_cpp(arma::vec y, Rcpp::List mdl_out,
 // [[Rcpp::export]]
 double LRT_moment_lev_t_Amat_cpp(arma::vec y, Rcpp::List mdl_out,
                                    std::string rho_type,
-                                   double del = 1e-10, bool Bartlett = true,
+                                   double del = 0, bool Bartlett = true,
                                    Rcpp::Nullable<Rcpp::Function> pinv_fn = R_NilValue) {
   int Tsize = y.n_elem;
   arma::vec ly2 = arma::log(arma::square(y) + del);

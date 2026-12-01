@@ -11,14 +11,15 @@ svp_AR_order(
   leverage = FALSE,
   errorType = "Gaussian",
   rho_type = "pearson",
-  del = 1e-10,
+  del = 0,
   trunc_lev = TRUE,
   wDecay = FALSE,
   logNu = FALSE,
   sigvMethod = "factored",
   winsorize_eps = 0L,
+  sigeps = c("theoretical", "estimated"),
   filter_method = "mixture",
-  proxy = c("bayes_optimal", "u"),
+  mixture = c("optimal", "ksc", "em"),
   K = 7L,
   M = 1000L,
   seed = 42L,
@@ -42,11 +43,17 @@ Default 10.}
 \item{rho_type, del, trunc_lev, wDecay, logNu, sigvMethod, winsorize_eps}{Other
 arguments passed to \code{\link{svp}}.}
 
+\item{sigeps}{Character, passed to \code{\link{svp}}: \code{"theoretical"}
+(default) or \code{"estimated"} (Gaussian errors only; requires
+\code{filter_method = "corrected"} for the \code{*_Kalman} criteria).}
+
 \item{filter_method}{Character. Filter method for \code{*_Kalman}
 criteria. Default \code{"mixture"}.}
 
-\item{proxy}{Character. Leverage proxy. Default \code{"bayes_optimal"}
-for IC consistency under Student-t leverage. See \code{\link{svp_IC}}.}
+\item{mixture}{Character. Source of the GMKF measurement mixture:
+\code{"optimal"} (default, precomputed tables — the whole sweep is then
+deterministic), \code{"ksc"} or \code{"em"}. See \code{\link{svp_IC}}
+and \code{\link{filter_svp}}.}
 
 \item{K, M, seed}{Filter arguments passed to \code{\link{filter_svp}}.}
 

@@ -15,14 +15,15 @@ mmc_ar(
   threshold = 1,
   method = "pso",
   maxit = NULL,
-  del = 1e-10,
+  del = 0,
   wDecay = FALSE,
   Bartlett = FALSE,
   Amat = NULL,
   errorType = "Gaussian",
   sigvMethod = "factored",
   logNu = TRUE,
-  winsorize_eps = 0
+  winsorize_eps = 0,
+  silence = FALSE
 )
 }
 \arguments{
@@ -38,33 +39,47 @@ mmc_ar(
 
 \item{burnin}{Integer. Burn-in for simulation. Default 500.}
 
-\item{eps}{Numeric vector. Half-width of search region around estimated
-nuisance parameters. Default \code{rep(0.3, p_null+2)}.}
+\item{eps}{Numeric vector of non-negative half-widths of the search region
+around the estimated nuisance parameters. For Gaussian errors it must
+have length \code{p_null+2} (one entry per nuisance parameter:
+\eqn{\phi_1,\ldots,\phi_{p_0}, \sigma_y, \sigma_v}). For Student-t and GED
+errors it may have length \code{p_null+2}, in which case \eqn{\nu} gets
+half-width \code{0.3}, or \code{p_null+3}, with the last entry the
+half-width for \eqn{\nu}. The bounds for \eqn{\nu} are truncated to
+\eqn{[2.01, 500]} (Student-t) or \eqn{[0.1, 20]} (GED). Default:
+\code{0.3} for every parameter except \eqn{\sigma_y}, which gets \code{0}.
+A zero entry holds that parameter at its estimate and leaves it out of
+the search.}
 
 \item{threshold}{Numeric. Target p-value. Default 1.}
 
 \item{method}{Character. Optimization method: \code{"pso"} or \code{"GenSA"}.
 Default \code{"pso"}.}
 
-\item{maxit}{Integer. Maximum iterations/evaluations. Default depends on method.}
+\item{maxit}{Integer. Maximum number of evaluations of the p-value
+function by the optimizer (passed as \code{maxf} to \code{"pso"} and as
+\code{max.call} to \code{"GenSA"}). Default \code{NULL}, which uses 100.}
 
-\item{del}{Numeric. Small constant for log transformation. Default \code{1e-10}.}
+\item{del}{Non-negative offset in \eqn{\log(y_t^2 + \delta)}. Default
+\code{0}; see \code{\link{svp}}.}
 
 \item{wDecay}{Logical. Use decaying weights. Default \code{FALSE}.}
 
-\item{Bartlett}{Logical. If \code{TRUE}, use Bartlett kernel HAC weighting
-matrix for a GMM-LRT-type test statistic. If \code{FALSE} (default), use
-the sum of squared extra AR coefficients.}
+\item{Bartlett}{Logical. \code{TRUE} is equivalent to
+\code{Amat = "Weighted"}. Default \code{FALSE}. See \code{Amat} and
+Details.}
 
-\item{Amat}{Weighting matrix specification. \code{NULL} (default) for identity
-weighting, or \code{"Weighted"} for data-driven HAC. Takes precedence over
-\code{Bartlett}. User-supplied matrices are not supported for AR order tests.}
+\item{Amat}{Selects the test statistic. \code{NULL} (default) gives the
+Wald-type statistic based on the extra AR coefficients; \code{"Weighted"}
+gives the LR-type statistic with a Bartlett kernel HAC weighting matrix.
+See Details. Takes precedence over \code{Bartlett}. User-supplied
+matrices are not supported for AR order tests.}
 
 \item{errorType}{Character. Error distribution of the return innovations:
 \code{"Gaussian"} (default), \code{"Student-t"}, or \code{"GED"}. Heavy-tail
 options reuse the same moment-based GMM-LRT machinery as \code{lmc_t}/
-\code{lmc_ged}; \eqn{\nu} is held at the null MLE during the simulation
-(it is not a varied nuisance for the AR-order test).}
+\code{lmc_ged}. See Details for how \eqn{\nu} is treated in the
+simulation.}
 
 \item{sigvMethod}{Character. Method for \eqn{\sigma_v} estimation:
 \code{"factored"} (default), \code{"hybrid"}, or \code{"direct"}.}
@@ -74,17 +89,77 @@ only). Default \code{TRUE}.}
 
 \item{winsorize_eps}{Number of extreme autocovariance lags to winsorize
 (heavy-tail only). Default 0.}
+
+\item{silence}{Logical. If \code{TRUE}, the optimizer prints no progress
+output. Default \code{FALSE}.}
 }
 \value{
-A list with optimization output including \code{value} (maximized p-value)
-  and \code{par} (nuisance parameters at the maximum).
+An object of class \code{"svp_test"}: the optimizer output with
+  \code{pval} (maximized p-value; also available as \code{value}),
+  \code{par} (nuisance parameters at the maximum), \code{s0} (test
+  statistic from the observed data), \code{N}, \code{test_type},
+  \code{null_param} and \code{null_value}. Remaining fields depend on the
+  optimization method; the per-iteration \code{stats} of
+  \code{method = "pso"} are returned only when \code{silence = FALSE}.
 }
 \description{
 Performs a Maximized Monte Carlo (MMC) test of
 \eqn{H_0: \phi_{p_0+1} = \cdots = \phi_p = 0}
 by maximizing the MC p-value over nuisance parameters
-(\eqn{\phi_1, \ldots, \phi_{p_0}, \sigma_y, \sigma_v}).
+(\eqn{\phi_1, \ldots, \phi_{p_0}, \sigma_y, \sigma_v}, and \eqn{\nu} for
+Student-t and GED errors).
 }
+\details{
+Two test statistics are available.
+
+By default (\code{Amat = NULL} and \code{Bartlett = FALSE}), the statistic
+is Wald-type: \eqn{S = T \sum_{j=p_0+1}^{p} \hat\phi_j^2}, the sum of
+squared extra AR coefficients from the fit under the alternative, scaled
+by the sample size. The coefficients are not weighted by an estimate of
+their covariance matrix. This statistic is non-negative.
+
+With \code{Amat = "Weighted"} (or, equivalently, \code{Bartlett = TRUE}),
+the statistic is LR-type:
+\eqn{S = T \times (M_{H_0} - M_{H_1})}, where \eqn{M} denotes the
+GMM criterion evaluated at the null and alternative estimates, each with
+its own Bartlett kernel HAC weighting matrix. Because the
+criteria are moment-based rather than maximized likelihoods, the statistic
+may be negative; this indicates evidence in favour of the null, and raises
+a warning.
+
+In both cases the p-value is obtained by Monte Carlo simulation under the
+null.
+
+The null distribution is simulated without leverage. The moment conditions
+do not involve the leverage parameter in population (the autocovariances
+of \eqn{\log y_t^2} at lags \eqn{k \ge 1} do not depend on it); in finite
+samples this is an approximation. For Student-t and GED errors,
+\code{lmc_ar} simulates at the null estimate of the shape parameter
+\eqn{\nu}, and \code{mmc_ar} searches over \eqn{\nu}.
+}
+\section{Nuisance parameters}{
+
+The maximization runs over
+\eqn{(\phi_1,\ldots,\phi_{p_0}, \sigma_y, \sigma_v)}, and for Student-t and
+GED errors also over the shape parameter \eqn{\nu}. \eqn{\sigma_y} is given
+a zero half-width by default because the statistic does not depend on the
+scale of the data.
+
+In population the moment conditions do not involve \eqn{\nu}. Writing the
+linearized model as \eqn{y^*_t = \log(y_t^2) - \mu = h_t + x_t}, with
+\eqn{h_t} the AR(\eqn{p}) log-volatility state and \eqn{x_t} an i.i.d.
+measurement error independent of \eqn{h}, the autocovariances separate as
+\deqn{\gamma_{y^*}(0) = \gamma_h(0) + \sigma_\varepsilon^2(\nu), \qquad
+      \gamma_{y^*}(k) = \gamma_h(k) \;\; (k \ge 1),}
+and the Yule-Walker conditions
+\deqn{m_j = \gamma_{y^*}(p+j) - \sum_{i=1}^{p} \phi_i\,\gamma_{y^*}(p+j-i),
+      \qquad j = 1,\ldots,p,}
+use lags \eqn{k \ge 1} only. In finite samples the distribution of the
+statistic can still depend on \eqn{\nu}, through the sampling variability
+of the estimated autocovariances, so \eqn{\nu} is searched over. Setting its
+half-width to zero holds it at the null estimate.
+}
+
 \examples{
 \donttest{
 y <- sim_svp(1000, phi = 0.95, sigy = 1, sigv = 0.2)$y

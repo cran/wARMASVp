@@ -9,23 +9,23 @@ solve_lyapunov_discrete_cpp <- function(F_mat, Q) {
     .Call(`_wARMASVp_solve_lyapunov_discrete_cpp`, F_mat, Q)
 }
 
-kalman_filter_cpp <- function(y_star, y_raw, phi, sigma_y, sigma_v, delta_p, sig_eps2, var_zt, P0, dist_code = 0L, nu = 0.0, proxy_type = 0L) {
-    .Call(`_wARMASVp_kalman_filter_cpp`, y_star, y_raw, phi, sigma_y, sigma_v, delta_p, sig_eps2, var_zt, P0, dist_code, nu, proxy_type)
+kalman_filter_cpp <- function(y_star, y_raw, phi, sigma_y, sigma_v, delta_p, sig_eps2, P0, dist_code = 0L, nu = 0.0) {
+    .Call(`_wARMASVp_kalman_filter_cpp`, y_star, y_raw, phi, sigma_y, sigma_v, delta_p, sig_eps2, P0, dist_code, nu)
 }
 
-gmkf_filter_cpp <- function(y_star, y_raw, phi, sigma_y, sigma_v, delta_p, var_zt, mix_weights, mix_means, mix_vars, mu_intercept, P0, dist_code = 0L, nu = 0.0, proxy_type = 0L) {
-    .Call(`_wARMASVp_gmkf_filter_cpp`, y_star, y_raw, phi, sigma_y, sigma_v, delta_p, var_zt, mix_weights, mix_means, mix_vars, mu_intercept, P0, dist_code, nu, proxy_type)
+gmkf_filter_cpp <- function(y_star, y_raw, phi, sigma_y, sigma_v, delta_p, mix_weights, mix_means, mix_vars, mu_intercept, P0, dist_code = 0L, nu = 0.0) {
+    .Call(`_wARMASVp_gmkf_filter_cpp`, y_star, y_raw, phi, sigma_y, sigma_v, delta_p, mix_weights, mix_means, mix_vars, mu_intercept, P0, dist_code, nu)
 }
 
 fit_ksc_em_cpp <- function(eps, init_m, init_s2, init_q, max_iter = 500L, tol = 1e-8) {
     .Call(`_wARMASVp_fit_ksc_em_cpp`, eps, init_m, init_s2, init_q, max_iter, tol)
 }
 
-LRT_moment_lev_svp_cpp <- function(y, mdl_out, Amat, rho_type, del = 1e-10) {
+LRT_moment_lev_svp_cpp <- function(y, mdl_out, Amat, rho_type, del = 0) {
     .Call(`_wARMASVp_LRT_moment_lev_svp_cpp`, y, mdl_out, Amat, rho_type, del)
 }
 
-LRT_moment_lev_t_cpp <- function(y, mdl_out, Amat, rho_type, del = 1e-10) {
+LRT_moment_lev_t_cpp <- function(y, mdl_out, Amat, rho_type, del = 0) {
     .Call(`_wARMASVp_LRT_moment_lev_t_cpp`, y, mdl_out, Amat, rho_type, del)
 }
 
@@ -33,23 +33,23 @@ LRT_moment_lev_ged_cpp <- function(y, mdl_out, Amat, rho_type, del, gh_nodes, gh
     .Call(`_wARMASVp_LRT_moment_lev_ged_cpp`, y, mdl_out, Amat, rho_type, del, gh_nodes, gh_weights)
 }
 
-LRT_moment_t_cpp <- function(y, mdl_out, Amat, WAmat = FALSE, del = 1e-10, Bartlett = TRUE, pinv_fn = NULL) {
+LRT_moment_t_cpp <- function(y, mdl_out, Amat, WAmat = FALSE, del = 0, Bartlett = TRUE, pinv_fn = NULL) {
     .Call(`_wARMASVp_LRT_moment_t_cpp`, y, mdl_out, Amat, WAmat, del, Bartlett, pinv_fn)
 }
 
-LRT_moment_ged_cpp <- function(y, mdl_out, Amat, WAmat = FALSE, del = 1e-10, Bartlett = TRUE, pinv_fn = NULL) {
+LRT_moment_ged_cpp <- function(y, mdl_out, Amat, WAmat = FALSE, del = 0, Bartlett = TRUE, pinv_fn = NULL) {
     .Call(`_wARMASVp_LRT_moment_ged_cpp`, y, mdl_out, Amat, WAmat, del, Bartlett, pinv_fn)
 }
 
-LRT_moment_lev_svp_Amat_cpp <- function(y, mdl_out, rho_type, del = 1e-10, Bartlett = TRUE, pinv_fn = NULL) {
+LRT_moment_lev_svp_Amat_cpp <- function(y, mdl_out, rho_type, del = 0, Bartlett = TRUE, pinv_fn = NULL) {
     .Call(`_wARMASVp_LRT_moment_lev_svp_Amat_cpp`, y, mdl_out, rho_type, del, Bartlett, pinv_fn)
 }
 
-LRT_moment_ar_Amat_cpp <- function(y, mdl_out, del = 1e-10, Bartlett = TRUE, pinv_fn = NULL) {
+LRT_moment_ar_Amat_cpp <- function(y, mdl_out, del = 0, Bartlett = TRUE, pinv_fn = NULL) {
     .Call(`_wARMASVp_LRT_moment_ar_Amat_cpp`, y, mdl_out, del, Bartlett, pinv_fn)
 }
 
-LRT_moment_lev_t_Amat_cpp <- function(y, mdl_out, rho_type, del = 1e-10, Bartlett = TRUE, pinv_fn = NULL) {
+LRT_moment_lev_t_Amat_cpp <- function(y, mdl_out, rho_type, del = 0, Bartlett = TRUE, pinv_fn = NULL) {
     .Call(`_wARMASVp_LRT_moment_lev_t_Amat_cpp`, y, mdl_out, rho_type, del, Bartlett, pinv_fn)
 }
 
@@ -61,11 +61,11 @@ particle_filter_svp_cpp <- function(y_raw, phi, sigma_y, sigma_v, nu, dist_code,
     .Call(`_wARMASVp_particle_filter_svp_cpp`, y_raw, phi, sigma_y, sigma_v, nu, dist_code, delta, M, seed, del)
 }
 
-find_nu_t_cpp <- function(se2b, nu_lower = 2.01, nu_upper = 500.0, logNu = FALSE, tol = 1e-6, maxiter = 1000L) {
+find_nu_t_cpp <- function(se2b, nu_lower = 2.01, nu_upper = 500.0, logNu = FALSE, tol = 1e-12, maxiter = 1000L) {
     .Call(`_wARMASVp_find_nu_t_cpp`, se2b, nu_lower, nu_upper, logNu, tol, maxiter)
 }
 
-find_nu_ged_cpp <- function(se2, lower, upper, tol = 1e-6, maxiter = 1000L) {
+find_nu_ged_cpp <- function(se2, lower, upper, tol = 1e-12, maxiter = 1000L) {
     .Call(`_wARMASVp_find_nu_ged_cpp`, se2, lower, upper, tol, maxiter)
 }
 

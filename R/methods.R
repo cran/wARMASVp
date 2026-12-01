@@ -8,9 +8,12 @@
 print.svp <- function(x, ...) {
   p <- x$p
   mdl_type <- if (isTRUE(x$leverage) && !is.na(x$rho)) "SVL" else "SV"
-  cat(sprintf("%s(%d) model (W-ARMA-SV estimation)\n", mdl_type, p))
+  cat(sprintf("%s(%d) model (W-ARMA-SV estimation%s)\n", mdl_type, p,
+              if (isTRUE(x$sigeps_method == "estimated")) ", sigma_eps estimated" else ""))
   cat(sprintf("  phi: %s\n", paste(round(x$phi, 4), collapse = ", ")))
   cat(sprintf("  sigy: %.4f, sigv: %.4f\n", x$sigy, x$sigv))
+  cat(sprintf("  sigeps: %.4f (moment), %.4f (model); mubar: %.4f\n",
+              x$sigeps, x$sigeps_nu, x$mubar))
   if (!is.na(x$rho)) {
     cat(sprintf("  rho (leverage): %.4f\n", x$rho))
   }
@@ -73,6 +76,8 @@ print.svp_t <- function(x, ...) {
   cat(sprintf("%s(%d) model with Student-t errors (W-ARMA-SV estimation)\n", mdl_type, p))
   cat(sprintf("  phi: %s\n", paste(round(x$phi, 4), collapse = ", ")))
   cat(sprintf("  sigy: %.4f, sigv: %.4f\n", x$sigy, x$sigv))
+  cat(sprintf("  sigeps: %.4f (moment), %.4f (model); mubar: %.4f\n",
+              x$sigeps, x$sigeps_nu, x$mubar))
   cat(sprintf("  nu (d.f.): %.4f\n", x$v))
   if (!is.na(x$rho)) {
     cat(sprintf("  rho (leverage): %.4f\n", x$rho))
@@ -132,6 +137,8 @@ print.svp_ged <- function(x, ...) {
   cat(sprintf("%s(%d) model with GED errors (W-ARMA-SV estimation)\n", mdl_type, p))
   cat(sprintf("  phi: %s\n", paste(round(x$phi, 4), collapse = ", ")))
   cat(sprintf("  sigy: %.4f, sigv: %.4f\n", x$sigy, x$sigv))
+  cat(sprintf("  sigeps: %.4f (moment), %.4f (model); mubar: %.4f\n",
+              x$sigeps, x$sigeps_nu, x$mubar))
   cat(sprintf("  nu (shape): %.4f\n", x$v))
   if (!is.na(x$rho)) {
     cat(sprintf("  rho (leverage): %.4f\n", x$rho))
@@ -277,8 +284,16 @@ print.svp_test <- function(x, ...) {
   if (!is.null(x$S_T)) {
     cat(sprintf("  Signed root (S_T): %.4f\n", x$S_T))
   }
-  cat(sprintf("  p-value: %.4f\n", x$pval))
-  cat(sprintf("  MC replications: %d\n", length(x$sN)))
+  if (is.null(x$sN)) {
+    # MMC: p-value maximized over the nuisance parameters; no stored null draws
+    cat(sprintf("  Maximized p-value: %.4f\n", x$pval))
+    cat(sprintf("  MC replications: %d\n", x$N))
+    cat(sprintf("  Nuisance parameters at the maximum: %s\n",
+                paste(sprintf("%.4f", x$par), collapse = ", ")))
+  } else {
+    cat(sprintf("  p-value: %.4f\n", x$pval))
+    cat(sprintf("  MC replications: %d\n", length(x$sN)))
+  }
   cat("\n")
   invisible(x)
 }
